@@ -1,0 +1,3 @@
+#!/bin/sh
+# zig cc for 64-bit Windows (cmake/zig-windows.cmake).
+exec zig cc -target x86_64-windows-gnu "$@"

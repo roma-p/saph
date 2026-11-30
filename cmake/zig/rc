@@ -1,0 +1,3 @@
+#!/bin/sh
+# zig rc, the resource compiler (cmake/zig-windows.cmake; src/ae/pipl.r for After Effects).
+exec zig rc "$@"

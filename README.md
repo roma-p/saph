@@ -23,6 +23,14 @@ The result is in `build/mac/`, `build/lin/` or `build/win/`, for the machine you
 - `bin/`: the programs to run here (`test_host`, `millsaph_bench`);
 - `cmake/`: CMake's work.
 
+From macOS or Linux, `tools/cross_windows.sh` builds the Windows plugins too, with
+[zig](https://ziglang.org) 0.15 or newer (macOS: `brew install zig`; Linux: the archive from
+ziglang.org/download, distributions' packages are often older): `build/win/release/`, as
+`build.bat` does (the After Effects plugin's PiPL resources written by `cmake/pipl_rc.py`,
+Adobe's PiPLtool being a Windows program; Python 3 for it). It checks those first, then
+builds for this machine (its Halide generators write the Windows kernels; what `build.sh`
+needs, below), then for Windows. MinGW-w64 instead of MSVC, no debug symbols.
+
 The first build downloads into `third_party/` (see `cmake/deps.cmake`): the OFX
 headers, and Halide 21 prebuilt for the build machine (about 170 MB, LLVM
 included). Later builds work offline. Building needs a C++ compiler too, only for the
@@ -124,7 +132,8 @@ unzips the one for its system. A newer SDK: put its zip there, named as Adobe na
   `C:\Program Files\Adobe\Common\Plug-ins\7.0\MediaCore\`.
 
 The effects are in the MillSaph category; widths are shown as a percentage of the layer
-width, colours with After Effects' colour picker (read in floats).
+width, colours with After Effects' colour picker (read in floats). Load Preset and Edit Lens
+run the same windows as in the OFX plugin, copied next to the plugin with the presets.
 
 Known limitations: built against the SDK (27.0 on macOS), but never run in After Effects.
 To check there, see the open points at the top of `src/ae/plugin.c` (straight or

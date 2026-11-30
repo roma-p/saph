@@ -1,15 +1,16 @@
 cmake_minimum_required(VERSION 3.19) # string(JSON) for the presets
 
 # macOS: one binary for Apple Silicon and Intel. Only on macOS: Halide reads this setting on
-# every system and would try to build (and lipo) two processors elsewhere too.
-if(CMAKE_HOST_APPLE AND (NOT CMAKE_SYSTEM_NAME OR CMAKE_SYSTEM_NAME STREQUAL "Darwin"))
+# every system and would try to build (and lipo) two processors elsewhere too. (A toolchain
+# file: a cross build, tools/cross_windows.sh; not read yet here, before project().)
+if(CMAKE_HOST_APPLE AND NOT CMAKE_TOOLCHAIN_FILE)
   set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
   set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "") # Halide's Intel code needs 12
 else()
   unset(CMAKE_OSX_ARCHITECTURES CACHE) # in case a build folder still has it
 endif()
 # The macOS SDK, named in build/compile_commands.json so clangd and clang-tidy find it.
-if(CMAKE_HOST_APPLE AND NOT CMAKE_OSX_SYSROOT)
+if(CMAKE_HOST_APPLE AND NOT CMAKE_TOOLCHAIN_FILE AND NOT CMAKE_OSX_SYSROOT)
   execute_process(COMMAND xcrun --show-sdk-path OUTPUT_VARIABLE sdk OUTPUT_STRIP_TRAILING_WHITESPACE)
   set(CMAKE_OSX_SYSROOT "${sdk}" CACHE PATH "")
 endif()
@@ -44,7 +45,11 @@ include(cmake/deps.cmake)
 
 # Halide (cmake/deps.cmake downloads it): effects written in Halide (src/halide/*_generator.cpp,
 # the only C++) are compiled at build time into C functions, for the CPU and the GPU.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(CMAKE_CROSSCOMPILING)
+  # (tools/cross_windows.sh) The generators are the host build's (MILLSAPH_HOST_BUILD, below):
+  # only Halide's CMake functions and its runtime generator from here.
+  find_package(HalideHelpers 21 REQUIRED CONFIG PATHS ${third_party}/halide NO_DEFAULT_PATH)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # Halide's shared library needs a newer libstdc++ (GCC 12) than Rocky 9 has; linked
   # statically (with gcc-toolset-12 or newer), the generator runs there.
   find_package(Halide 21 REQUIRED CONFIG COMPONENTS static PATHS ${third_party}/halide NO_DEFAULT_PATH)
@@ -75,6 +80,9 @@ elseif(WIN32)
   set(platform Win64)
   # M_PI in <math.h>; no warnings for the standard C string functions (MSVC).
   target_compile_definitions(millsaph_core PUBLIC _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+  if(NOT MSVC) # MinGW-w64 (tools/cross_windows.sh): what Halide's MSVC objects expect
+    target_sources(millsaph_core PRIVATE src/engine/mingw/fltused.c)
+  endif()
 else()
   set(platform Linux-x86-64)
   # libm: the kernels' CPU code calls it (sin, cos, sincos), the plugin needs it itself.
@@ -95,12 +103,24 @@ else()
   set(gpu_apis cuda)
 endif()
 
+# A cross build (tools/cross_windows.sh) runs the generators of a build of this machine:
+# MILLSAPH_HOST_BUILD, its cmake folder (e.g. build/mac/cmake), which also gives the presets'
+# thumbnails (below).
+set(MILLSAPH_HOST_BUILD "" CACHE PATH "A cross build: this machine's build, its cmake folder")
+if(CMAKE_CROSSCOMPILING)
+  if(NOT EXISTS ${MILLSAPH_HOST_BUILD}/cmake/MillSaph-halide_generatorsConfig.cmake)
+    message(FATAL_ERROR "MILLSAPH_HOST_BUILD (${MILLSAPH_HOST_BUILD}): no generators there. Build for this machine first (./build.sh).")
+  endif()
+  set(MillSaph-halide_generators_ROOT ${MILLSAPH_HOST_BUILD})
+endif()
 file(GLOB generators CONFIGURE_DEPENDS src/halide/*_generator.cpp)
 add_halide_generator(millsaph_generators SOURCES ${generators})
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  # The static Halide library (see find_package above) leaves zlib to us (Rocky: zlib-devel).
+  # The static Halide library (see find_package above) leaves zlib to us (Rocky: zlib-devel);
+  # Halide's own dependency, linked after it (Ubuntu's linker, --as-needed, drops a library
+  # nothing before it uses).
   find_package(ZLIB REQUIRED)
-  target_link_libraries(millsaph_generators PRIVATE ZLIB::ZLIB)
+  set_property(TARGET Halide::Halide APPEND PROPERTY INTERFACE_LINK_LIBRARIES ZLIB::ZLIB)
 endif()
 if(APPLE)
   # The generator only runs here, at build time: this machine's processor, and the macOS
@@ -109,7 +129,7 @@ if(APPLE)
   target_compile_options(millsaph_generators PRIVATE -mmacosx-version-min=13.1)
   target_link_options(millsaph_generators PRIVATE -mmacosx-version-min=13.1)
 endif()
-if(WIN32)
+if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
   # The generator runs at build time: Halide's DLL next to it, where Windows looks first.
   add_custom_command(TARGET millsaph_generators POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:millsaph_generators>
@@ -337,6 +357,10 @@ set_target_properties(MillSaph PROPERTIES
   LIBRARY_OUTPUT_DIRECTORY_RELEASE ${bundle}/Contents/${platform}  # Visual Studio
 )
 
+if(WIN32 AND NOT MSVC)
+  # (MinGW-w64, tools/cross_windows.sh: the DLL's import library out of the bundle)
+  target_link_options(MillSaph PRIVATE -Wl,--out-implib,${CMAKE_BINARY_DIR}/MillSaph.dll.a)
+endif()
 if(APPLE)
   configure_file(cmake/Info.plist.in ${bundle}/Contents/Info.plist @ONLY)
   # Apple Silicon only loads signed code; "-" is a local (ad-hoc) signature.
@@ -387,20 +411,32 @@ endif()
 # The presets (presets/<effect>/*.json, common/preset.h) in the bundle's Contents/Resources,
 # each with its thumbnail (<name>.png) rendered by its effect: tools/presets/thumbnails.cpp
 # (stb_image_write from GLFW's sources). Rendered again when a preset or the effects change.
-add_executable(millsaph_thumbnails tools/presets/thumbnails.cpp)
-set_target_properties(millsaph_thumbnails PROPERTIES CXX_STANDARD 17
-  RUNTIME_OUTPUT_DIRECTORY ${bin} RUNTIME_OUTPUT_DIRECTORY_RELEASE ${bin})
-target_include_directories(millsaph_thumbnails PRIVATE ${third_party}/glfw/deps)
-target_link_libraries(millsaph_thumbnails PRIVATE millsaph_core)
-file(GLOB_RECURSE preset_files CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/presets/*.json)
-add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/presets.stamp
-  COMMAND ${CMAKE_COMMAND} -E remove_directory ${bundle}/Contents/Resources/presets
-  COMMAND millsaph_thumbnails ${CMAKE_SOURCE_DIR}/presets ${bundle}/Contents/Resources/presets
-  COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_BINARY_DIR}/presets.stamp
-  DEPENDS millsaph_thumbnails ${preset_files}
-  COMMENT "Preset thumbnails")
-add_custom_target(millsaph_presets ALL DEPENDS ${CMAKE_BINARY_DIR}/presets.stamp)
-add_dependencies(MillSaph millsaph_presets)
+# A cross build cannot run it: it copies the host build's (MILLSAPH_HOST_BUILD).
+if(CMAKE_CROSSCOMPILING)
+  get_filename_component(host_out ${MILLSAPH_HOST_BUILD} DIRECTORY)
+  file(GLOB host_bundle ${host_out}/release/ofx/MillSaph.ofx.bundle)
+  add_custom_target(millsaph_presets ALL
+    COMMAND ${CMAKE_COMMAND} -E remove_directory ${bundle}/Contents/Resources/presets
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${host_bundle}/Contents/Resources/presets
+            ${bundle}/Contents/Resources/presets
+    COMMENT "Preset thumbnails (the host build's)")
+  add_dependencies(MillSaph millsaph_presets)
+else()
+  add_executable(millsaph_thumbnails tools/presets/thumbnails.cpp)
+  set_target_properties(millsaph_thumbnails PROPERTIES CXX_STANDARD 17
+    RUNTIME_OUTPUT_DIRECTORY ${bin} RUNTIME_OUTPUT_DIRECTORY_RELEASE ${bin})
+  target_include_directories(millsaph_thumbnails PRIVATE ${third_party}/glfw/deps)
+  target_link_libraries(millsaph_thumbnails PRIVATE millsaph_core)
+  file(GLOB_RECURSE preset_files CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/presets/*.json)
+  add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/presets.stamp
+    COMMAND ${CMAKE_COMMAND} -E remove_directory ${bundle}/Contents/Resources/presets
+    COMMAND millsaph_thumbnails ${CMAKE_SOURCE_DIR}/presets ${bundle}/Contents/Resources/presets
+    COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_BINARY_DIR}/presets.stamp
+    DEPENDS millsaph_thumbnails ${preset_files}
+    COMMENT "Preset thumbnails")
+  add_custom_target(millsaph_presets ALL DEPENDS ${CMAKE_BINARY_DIR}/presets.stamp)
+  add_dependencies(MillSaph millsaph_presets)
+endif()
 
 # build/<mac|lin>/bin/test_host: a minimal OFX host running the plugin outside a DCC (tools/test_host.c;
 # tools/measure/ms_render.py, bitexact.sh). (dlopen: not on Windows.)
@@ -438,10 +474,21 @@ endif()
 
 # ---------------------------------------------------------------- After Effects plugin
 
-# Windows (MSVC) and macOS. Needs the After Effects SDK, which Adobe distributes to Adobe
+# Windows (MSVC, or MinGW-w64 from tools/cross_windows.sh) and macOS. Needs the After Effects SDK, which Adobe distributes to Adobe
 # accounts (developer.adobe.com): unzip it so that third_party/AfterEffectsSDK/Examples
 # exists. Without it, only the OFX plugin is built.
 set(ae_sdk ${third_party}/AfterEffectsSDK/Examples)
+# The After Effects plugin's windows (src/editor): the Lens Flare editor (Edit Lens) and the
+# preset window (Load Preset) into `dir`, next to the module, and the presets (the OFX
+# bundle's, with their thumbnails) into `presets` (common/preset.c looks there).
+function(millsaph_ae_tools dir presets)
+  add_dependencies(MillSaphAE millsaph_lens_editor millsaph_preset_browser millsaph_presets)
+  add_custom_command(TARGET MillSaphAE POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:millsaph_lens_editor>
+            $<TARGET_FILE:millsaph_preset_browser> ${dir}/
+    COMMAND ${CMAKE_COMMAND} -E remove_directory ${presets}
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${bundle}/Contents/Resources/presets ${presets})
+endfunction()
 if(APPLE AND EXISTS ${ae_sdk}/Headers/AE_Effect.h)
   # build/mac/release/ae/MillSaph.plugin: the module in Contents/MacOS, the PiPL resource (src/ae/pipl.r)
   # in Contents/Resources. Rez's own preprocessor has no macros with arguments: the C one
@@ -468,28 +515,51 @@ if(APPLE AND EXISTS ${ae_sdk}/Headers/AE_Effect.h)
     LIBRARY_OUTPUT_DIRECTORY ${ae_bundle}/Contents/MacOS
   )
   configure_file(cmake/AEInfo.plist.in ${ae_bundle}/Contents/Info.plist @ONLY)
-  if(MILLSAPH_EDITOR) # the Lens Flare editor next to the module (Edit Lens)
-    add_dependencies(MillSaphAE millsaph_lens_editor)
-    add_custom_command(TARGET MillSaphAE POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy
-                       $<TARGET_FILE:millsaph_lens_editor> ${ae_bundle}/Contents/MacOS/)
+  if(MILLSAPH_EDITOR) # the Lens Flare editor and the preset window next to the module
+    millsaph_ae_tools(${ae_bundle}/Contents/MacOS ${ae_bundle}/Contents/Resources/presets)
   endif()
   add_custom_command(TARGET MillSaphAE POST_BUILD COMMAND codesign --force --sign - ${ae_bundle})
-elseif(WIN32 AND MSVC AND EXISTS ${ae_sdk}/Headers/AE_Effect.h)
-  # The PiPL resource (src/ae/pipl.r) describes each effect to After Effects. Adobe's
-  # PiPLtool turns it into a Windows resource, between two passes of the preprocessor.
+elseif(WIN32 AND EXISTS ${ae_sdk}/Headers/AE_Effect.h)
+  # The PiPL resource (src/ae/pipl.r) describes each effect to After Effects.
   set(pipl ${CMAKE_BINARY_DIR}/pipl)
   file(MAKE_DIRECTORY ${pipl})
-  add_custom_command(
-    OUTPUT ${pipl}/pipl.rc
-    COMMAND ${CMAKE_C_COMPILER} /nologo /EP /P /Fi${pipl}/pipl.rr /I${ae_sdk}/Headers
-            /I${ae_sdk}/Resources /Tc${CMAKE_SOURCE_DIR}/src/ae/pipl.r
-    COMMAND ${ae_sdk}/Resources/PiPLtool.exe ${pipl}/pipl.rr ${pipl}/pipl.rrc
-    COMMAND ${CMAKE_C_COMPILER} /nologo /EP /P /Fi${pipl}/pipl.rc /DMSWindows /Tc${pipl}/pipl.rrc
-    DEPENDS src/ae/pipl.r src/effects/list.def
-    WORKING_DIRECTORY ${pipl}
-    VERBATIM)
+  if(MSVC)
+    # Adobe's PiPLtool turns it into a Windows resource, between two passes of the
+    # preprocessor.
+    add_custom_command(
+      OUTPUT ${pipl}/pipl.rc
+      COMMAND ${CMAKE_C_COMPILER} /nologo /EP /P /Fi${pipl}/pipl.rr /I${ae_sdk}/Headers
+              /I${ae_sdk}/Resources /Tc${CMAKE_SOURCE_DIR}/src/ae/pipl.r
+      COMMAND ${ae_sdk}/Resources/PiPLtool.exe ${pipl}/pipl.rr ${pipl}/pipl.rrc
+      COMMAND ${CMAKE_C_COMPILER} /nologo /EP /P /Fi${pipl}/pipl.rc /DMSWindows /Tc${pipl}/pipl.rrc
+      DEPENDS src/ae/pipl.r src/effects/list.def
+      WORKING_DIRECTORY ${pipl}
+      VERBATIM)
+    set(pipl_resource ${pipl}/pipl.rc)
+  else()
+    # (MinGW-w64, tools/cross_windows.sh: PiPLtool is a Windows program) The preprocessor,
+    # then cmake/pipl_rc.py writes the resource's bytes as PiPLtool does, then zig's resource
+    # compiler (cmake/zig/rc); the .res file given to the linker itself (below).
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_custom_command(
+      OUTPUT ${pipl}/pipl.res
+      COMMAND ${CMAKE_C_COMPILER} -E -P -x c -I${ae_sdk}/Headers -I${ae_sdk}/Resources
+              ${CMAKE_SOURCE_DIR}/src/ae/pipl.r -o pipl.rr
+      COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/cmake/pipl_rc.py pipl.rr pipl.rc
+      COMMAND ${CMAKE_SOURCE_DIR}/cmake/zig/rc /fo pipl.res pipl.rc
+      DEPENDS src/ae/pipl.r src/effects/list.def cmake/pipl_rc.py
+      WORKING_DIRECTORY ${pipl}
+      VERBATIM)
+    add_custom_target(millsaph_pipl DEPENDS ${pipl}/pipl.res)
+    set(pipl_resource)
+  endif()
 
-  add_library(MillSaphAE MODULE src/ae/plugin.c ${pipl}/pipl.rc)
+  add_library(MillSaphAE MODULE src/ae/plugin.c ${pipl_resource})
+  if(NOT MSVC)
+    add_dependencies(MillSaphAE millsaph_pipl)
+    target_link_options(MillSaphAE PRIVATE ${pipl}/pipl.res)
+    set_target_properties(MillSaphAE PROPERTIES LINK_DEPENDS ${pipl}/pipl.res)
+  endif()
   target_include_directories(MillSaphAE PRIVATE ${ae_sdk}/Headers ${ae_sdk}/Headers/SP)
   # The SDK's headers pick their Windows types with _WINDOWS (Visual Studio's default).
   target_compile_definitions(MillSaphAE PRIVATE _WINDOWS)
@@ -501,9 +571,10 @@ elseif(WIN32 AND MSVC AND EXISTS ${ae_sdk}/Headers/AE_Effect.h)
     LIBRARY_OUTPUT_DIRECTORY ${release}/ae
     LIBRARY_OUTPUT_DIRECTORY_RELEASE ${release}/ae  # Visual Studio
   )
-  if(MILLSAPH_EDITOR) # the Lens Flare editor next to the .aex (Edit Lens)
-    add_dependencies(MillSaphAE millsaph_lens_editor)
-    add_custom_command(TARGET MillSaphAE POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy
-                       $<TARGET_FILE:millsaph_lens_editor> ${release}/ae/)
+  if(NOT MSVC) # (the DLL's import library out of release/)
+    target_link_options(MillSaphAE PRIVATE -Wl,--out-implib,${CMAKE_BINARY_DIR}/MillSaphAE.dll.a)
+  endif()
+  if(MILLSAPH_EDITOR) # the Lens Flare editor and the preset window next to the .aex
+    millsaph_ae_tools(${release}/ae ${release}/ae/presets)
   endif()
 endif()
