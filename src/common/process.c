@@ -45,17 +45,48 @@ int ms_temp_file(const char *suffix, char *out, size_t size) {
     return 1;
 }
 
+// Appends argument `arg` to command line `line`, quoted as the C runtime reads it back:
+// backslashes doubled before a quote (the closing one included: a folder ending with \),
+// quotes escaped. 0 if it does not fit.
+static int append_argument(char *line, size_t size, size_t *used, const char *arg) {
+    size_t u = *used;
+    if (u && u < size)
+        line[u++] = ' ';
+    if (u < size)
+        line[u++] = '"';
+    for (const char *c = arg;; ++c) {
+        size_t backslashes = 0;
+        while (*c == '\\') {
+            ++backslashes;
+            ++c;
+        }
+        // before a quote or the closing quote: doubled, plus one escaping a quote
+        const size_t count = *c == '"' ? backslashes * 2 + 1 : !*c ? backslashes * 2 : backslashes;
+        for (size_t k = 0; k < count && u < size; ++k)
+            line[u++] = '\\';
+        if (!*c)
+            break;
+        if (u < size)
+            line[u++] = *c;
+    }
+    if (u < size)
+        line[u++] = '"';
+    if (u >= size)
+        return 0;
+    line[u] = 0;
+    *used = u;
+    return 1;
+}
+
 int ms_run_program(const char *const *argv) {
     // one command line, each argument quoted
     char line[8192] = "";
     size_t used = 0;
-    for (int i = 0; argv[i]; ++i) {
-        int n = snprintf(line + used, sizeof line - used, "%s\"%s\"", i ? " " : "", argv[i]);
-        if (n < 0 || (size_t)n >= sizeof line - used)
+    for (int i = 0; argv[i]; ++i)
+        if (!append_argument(line, sizeof line, &used, argv[i]))
             return -1;
-        used += (size_t)n;
-    }
-    STARTUPINFOA start = {sizeof start};
+    STARTUPINFOA start = {0};
+    start.cb = sizeof start;
     PROCESS_INFORMATION process;
     if (!CreateProcessA(argv[0], line, NULL, NULL, FALSE, 0, NULL, NULL, &start, &process))
         return -1;

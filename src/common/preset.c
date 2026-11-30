@@ -253,6 +253,10 @@ int ms_load_preset(const MsEffect *e, MsHost *host, char *err, size_t err_size) 
         snprintf(err, err_size, "cannot run the preset window (%s)", browser);
         return 0;
     }
+    if (code > 1) { // 1: cancelled; more: no presets read, or no window
+        snprintf(err, err_size, "the preset window failed (code %d) on %s", code, folder);
+        return 0;
+    }
     if (code != 0 || !picked[0]) // cancelled
         return 1;
     char *text = read_file(picked, &length);

@@ -5,7 +5,8 @@
 // Each effect has its own entry point (EffectMain_<Name>) and PiPL resource (pipl.r).
 // Its After Effects parameters, by index:
 //   0             the effect's own layer: the Source
-//   1 ...         the effect's parameters, in table order (TEXT ones are left out; an RGB
+//   1             Load Preset, a button, for the effects with presets (common/preset.h)
+//   then          the effect's parameters, in table order (TEXT ones are left out; an RGB
 //                 colour is one parameter; a STRING is arbitrary data with no control of its
 //                 own, its text saved in the project; a BUTTON is a button)
 //   then          one layer menu per other input (Mask, Lens...), "None" by default
@@ -22,7 +23,9 @@
 //   button's press through the params array of PF_Cmd_USER_CHANGED_PARAM (the handle resized
 //   in place);
 // - the parameters read between frames (MsRender.values_at: a motion blur), in TIME_STEPS
-//   units a frame.
+//   units a frame;
+// - Load Preset: every parameter set through that params array too (colours in 8 bits a
+//   channel there), the preset window (millsaph_preset_browser) run and waited for.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +38,7 @@
 
 #include "common/defines.h"
 #include "common/effect.h"
+#include "common/preset.h"
 #include "engine/engine.h"
 
 #ifdef _WIN32
@@ -78,9 +82,14 @@ enum { // their slots
 // green and blue of an RGB are in its colour).
 static int in_ae(MsParamType t) { return t != MS_PARAM_TEXT && !ms_param_part(t); }
 
+// The After Effects index of Load Preset (effects with presets), and that of the effect's
+// first parameter.
+#define LOAD_PRESET_INDEX 1
+static int first_index(const MsEffect *e) { return e->presets ? LOAD_PRESET_INDEX + 1 : 1; }
+
 // The effect parameter of After Effects index `index` (-1: none).
 static int param_at(const MsEffect *e, int index) {
-    for (int i = 0, k = 1; i < e->param_count; ++i)
+    for (int i = 0, k = first_index(e); i < e->param_count; ++i)
         if (in_ae(e->params[i].type) && k++ == index)
             return i;
     return -1;
@@ -98,7 +107,7 @@ static int param_named(const MsEffect *e, const char *name) {
 static int param_index(const MsEffect *e, int i) {
     if (!in_ae(e->params[i].type))
         return 0;
-    int index = 1;
+    int index = first_index(e);
     for (int k = 0; k < i; ++k)
         if (in_ae(e->params[k].type))
             ++index;
@@ -107,7 +116,7 @@ static int param_index(const MsEffect *e, int i) {
 
 // After Effects index of input c (c >= 1: input 0 is the effect's own layer).
 static int layer_index(const MsEffect *e, int c) {
-    int index = 1;
+    int index = first_index(e);
     for (int k = 0; k < e->param_count; ++k)
         if (in_ae(e->params[k].type))
             ++index;
@@ -227,6 +236,16 @@ static PF_Err params_setup(AeEffect *ae, PF_InData *in_data, PF_OutData *out_dat
     if (e->param_count > MS_MAX_PARAMS || e->clip_count > MS_MAX_CLIPS)
         return PF_Err_INTERNAL_STRUCT_DAMAGED;
     PF_Err err = PF_Err_NONE;
+    if (e->presets) { // first, as in the OFX plugin
+        PF_ParamDef def;
+        memset(&def, 0, sizeof def);
+        snprintf(def.PF_DEF_NAME, sizeof def.PF_DEF_NAME, "%s", "Load Preset");
+        def.uu.id = LOAD_PRESET_INDEX;
+        def.param_type = PF_Param_BUTTON;
+        def.flags = PF_ParamFlag_SUPERVISE;
+        def.u.button_d.u.namesptr = "Load Preset";
+        err = add_param(in_data, &def);
+    }
     for (int i = 0; i < e->param_count && !err; ++i) {
         const MsParam *p = &e->params[i];
         if (!in_ae(p->type))
@@ -616,16 +635,22 @@ typedef struct {
     char *text; // the last text given by get_text
 } AeHost;
 
-static PF_ParamDef *host_param(MsHost *host, const char *name, int *i) {
+// The After Effects parameter of effect parameter `name`, the effect parameter's index in
+// `i`; a part (an RGB's green or blue, a POINT's y) gives its parameter's, the part's place
+// in it in `part` (0: the parameter itself).
+static PF_ParamDef *host_param(MsHost *host, const char *name, int *i, int *part) {
     const AeHost *h = host->data;
     *i = param_named(h->e, name);
+    *part = 0;
+    while (*i > 0 && ms_param_part(h->e->params[*i].type))
+        --*i, ++*part;
     return *i >= 0 && in_ae(h->e->params[*i].type) ? h->params[param_index(h->e, *i)] : NULL;
 }
 
 static const char *host_get_text(MsHost *host, const char *name) {
     AeHost *h = host->data;
-    int i;
-    PF_ParamDef *def = host_param(host, name, &i);
+    int i, part;
+    PF_ParamDef *def = host_param(host, name, &i, &part);
     if (!def || h->e->params[i].type != MS_PARAM_STRING)
         return NULL;
     free(h->text);
@@ -635,8 +660,8 @@ static const char *host_get_text(MsHost *host, const char *name) {
 
 static int host_set_text(MsHost *host, const char *name, const char *text) {
     AeHost *h = host->data;
-    int i;
-    PF_ParamDef *def = host_param(host, name, &i);
+    int i, part;
+    PF_ParamDef *def = host_param(host, name, &i, &part);
     if (!def || h->e->params[i].type != MS_PARAM_STRING)
         return 0;
     const size_t n = strlen(text);
@@ -653,16 +678,30 @@ static int host_set_text(MsHost *host, const char *name, const char *text) {
     return 1;
 }
 
+// The values as the effects' presses and presets give them (MsHost; preset.h): WIDTH and
+// HEIGHT fractions of the layer (here percentages), ANGLE degrees, POINT fractions of the
+// layer, y from the bottom (here percentages from the top-left corner: frame_size says 1),
+// RGB 0 to 1 (here 8 bits a channel).
 static double host_get_value(MsHost *host, const char *name) {
-    int i;
-    PF_ParamDef *def = host_param(host, name, &i);
+    int i, part;
+    PF_ParamDef *def = host_param(host, name, &i, &part);
     if (!def)
         return 0.0;
+    const A_u_char *rgb[3] = {&def->u.cd.value.red, &def->u.cd.value.green, &def->u.cd.value.blue};
     switch (((AeHost *)host->data)->e->params[i].type) {
     case MS_PARAM_CHOICE:
         return def->u.pd.value - 1;
     case MS_PARAM_BOOL:
         return def->u.bd.value != 0;
+    case MS_PARAM_ANGLE:
+        return def->u.ad.value / 65536.0;
+    case MS_PARAM_WIDTH:
+    case MS_PARAM_HEIGHT:
+        return def->u.fs_d.value / 100.0;
+    case MS_PARAM_POINT:
+        return part ? 1.0 - def->u.td.y_value / 65536.0 / 100.0 : def->u.td.x_value / 65536.0 / 100.0;
+    case MS_PARAM_RGB:
+        return *rgb[part] / 255.0;
     case MS_PARAM_DOUBLE:
         return def->u.fs_d.value;
     default:
@@ -671,16 +710,33 @@ static double host_get_value(MsHost *host, const char *name) {
 }
 
 static int host_set_value(MsHost *host, const char *name, double value) {
-    int i;
-    PF_ParamDef *def = host_param(host, name, &i);
+    int i, part;
+    PF_ParamDef *def = host_param(host, name, &i, &part);
     if (!def)
         return 0;
+    A_u_char *rgb[3] = {&def->u.cd.value.red, &def->u.cd.value.green, &def->u.cd.value.blue};
     switch (((AeHost *)host->data)->e->params[i].type) {
     case MS_PARAM_CHOICE:
         def->u.pd.value = (A_long)value + 1;
         break;
     case MS_PARAM_BOOL:
         def->u.bd.value = value != 0.0;
+        break;
+    case MS_PARAM_ANGLE:
+        def->u.ad.value = (PF_Fixed)(value * 65536.0);
+        break;
+    case MS_PARAM_WIDTH:
+    case MS_PARAM_HEIGHT:
+        def->u.fs_d.value = value * 100.0;
+        break;
+    case MS_PARAM_POINT:
+        if (part)
+            def->u.td.y_value = (PF_Fixed)((1.0 - value) * 100.0 * 65536.0);
+        else
+            def->u.td.x_value = (PF_Fixed)(value * 100.0 * 65536.0);
+        break;
+    case MS_PARAM_RGB:
+        *rgb[part] = to_byte(value);
         break;
     case MS_PARAM_DOUBLE:
         def->u.fs_d.value = value;
@@ -692,17 +748,27 @@ static int host_set_value(MsHost *host, const char *name, double value) {
     return 1;
 }
 
-// A button pressed: its press, on these parameters; its error shown.
+// POINT values as fractions of the layer (see host_get_value).
+static int host_frame_size(MsHost *host, double size[2]) {
+    (void)host;
+    size[0] = size[1] = 1.0;
+    return 1;
+}
+
+// A button pressed (Load Preset, or one of the effect's): its press, on these parameters;
+// its error shown.
 static PF_Err user_changed_param(const MsEffect *e, PF_InData *in_data, PF_OutData *out_data,
                                  PF_ParamDef *params[], const PF_UserChangedParamExtra *extra) {
-    const int i = extra ? param_at(e, extra->param_index) : -1;
-    if (i < 0 || e->params[i].type != MS_PARAM_BUTTON || !e->params[i].press || !params)
+    const int load = e->presets && extra && extra->param_index == LOAD_PRESET_INDEX;
+    const int i = extra && !load ? param_at(e, extra->param_index) : -1;
+    if (!params || (!load && (i < 0 || e->params[i].type != MS_PARAM_BUTTON || !e->params[i].press)))
         return PF_Err_NONE;
     AeHost data = {e, in_data, params, NULL};
     MsHost host = {host_get_text,  host_set_text, host_get_value,
-                   host_set_value, &data,         NULL}; // (the frame's size: unknown)
+                   host_set_value, &data,         host_frame_size};
     char message[256] = "";
-    if (!e->params[i].press(&host, message, sizeof message)) {
+    if (!(load ? ms_load_preset(e, &host, message, sizeof message)
+               : e->params[i].press(&host, message, sizeof message))) {
         snprintf(out_data->return_msg, sizeof out_data->return_msg, "%s: %s", e->label, message);
         out_data->out_flags |= PF_OutFlag_DISPLAY_ERROR_MESSAGE;
     }
