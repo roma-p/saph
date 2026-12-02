@@ -7,6 +7,8 @@
 
 #include "Halide.h"
 #include "glare_layout.h"
+#include "lensflare_draws.h"
+#include "lensflare_noise_draws.h"
 #include "noise.h"
 
 namespace ms_glare {
@@ -45,50 +47,142 @@ inline Expr band_edge(Expr d) { return 1.0f - smoothstep((d + 0.35f) / 2.2f); }
 // fields would be unbounded).
 using Field = std::function<Expr(Expr, Expr)>;
 
-// Lens Flare's noises around element e at angle a (radians, -pi..pi): which 0, the radius
-// noise (0..1), which 1, noise_brightness's thresholded noise (lensflare_generator.cpp).
-using Angular = std::function<Expr(int, Expr, Expr)>;
+// The noises around element e at u (0..1 across its sector, sector_u; Lens Flare) or at the angle
+// th (radians, -pi..pi; Glare): which 0, the radius noise (0..1), which 1, noise_brightness's
+// thresholded noise.
+using Angular = std::function<Expr(int, Expr, Expr, Expr)>;
 
-// The noises around noisy elements (MillSaph's, lensflare_style.c ms_lens_polar_noises):
-// NOISE_ANGLES angles a turn, from -pi, for each noise slot e of `nf` (a row of fields); which
-// 0, the radius noise (0..1), which 1, noise_brightness's, thresholded and averaged over
-// blur_theta_map x a turn (NOISE_TAPS angles). `angular` reads them for an element, its slot
-// `slot_of(element)`, linearly between the angles; noises and thresholded to schedule.
-const int NOISE_ANGLES = 4096, NOISE_TAPS = 24;
+// The noises around noisy elements (lensflare_style.c ms_lens_polar_noises), for each noise
+// slot e of `nf` (a row of fields) at NOISE_ANGLES places: which 0, the radius noise (0..1),
+// which 1, noise_brightness's, thresholded and averaged over blur_theta_map x the sector.
+// `angular` reads them for an element, its slot `slot_of(element)`, linearly between the
+// places; noises, thresholded and (lens) sums to schedule.
+//  - lens (Lens Flare): a periodic quadratic B-spline across the sector of the draws of CELLS
+//    cells (cell p's draw p + the seed, lensflare_noise_draws.h, centred on the cell); octave k
+//    2^k x the cells, 0.5^k x the weight (the weights summing to 1), its own draws;
+//    noise_brightness's draws read between their layers (the boil: GLARE_NB_ZX, ZY, x 2^k,
+//    bilinear); no cell: the constant FLAT. Places across the sector; blur_theta_map a
+//    triangle of half-width 0.21 x it (two boxes, from running sums).
+//  - else (Glare): MillSaph's fbm read around a circle of radius CELLS at SEED, FLAT x it +
+//    its mean; places a turn from -pi; blur_theta_map NOISE_TAPS places averaged.
+const int NOISE_ANGLES = 4096, NOISE_TAPS = 24, NOISE_OCTAVES = 8;
 struct PolarNoises {
     Var i{"i"}, e{"e"}, which{"which"};
-    Func raw{"raw"}, thresholded{"thresholded"}, noises{"noises"};
+    Func raw{"raw"}, thresholded{"thresholded"}, noises{"noises"}, draws{"draws"};
+    Func sums{"noise_sums"}, boxed{"noise_boxed"}, sums2{"noise_sums2"};
     Angular angular;
 };
-inline void polar_noises(PolarNoises &p, const Field &nf, std::function<Expr(Expr)> slot_of) {
+
+// The draw n of a noise (which 0: radius, 1: brightness), octave k, boil layer (lx, ly).
+inline Expr noise_draw(const Func &table, Expr which, Expr k, Expr lx, Expr ly, Expr n) {
+    using namespace ms_noise_draws;
+    Expr start = 0, count = 0;
+    for (int t = 0; t < TABLE_COUNT; ++t) {
+        const Table &d = TABLES[t];
+        Expr is = which == d.which && k == d.octave && lx == d.lx && ly == d.ly;
+        start = select(is, d.start, start);
+        count = select(is, d.count, count);
+    }
+    Expr own = ms_noise::uniform(ms_noise::hash3(n, which * 64 + k, lx * 4096 + ly + 1234567));
+    return select(n >= 0 && n < count, table(clamp(start + n, 0, COUNT - 1)), own);
+}
+
+inline void polar_noises(PolarNoises &p, const Field &nf, std::function<Expr(Expr)> slot_of,
+                         bool lens) {
     const int ANGLES = NOISE_ANGLES, TAPS = NOISE_TAPS;
     Var i = p.i, e = p.e, which = p.which;
-    Expr at = -PI + (cast<float>(i) + 0.5f) * (2.0f * PI / ANGLES);
-    auto around = [&](int rho, int seed, int octaves, int scale, float mean, float shift) {
-        Expr n =
-            ms_noise::fbm(cos(at) * nf(rho, e) + shift, sin(at) * nf(rho, e) + 3.3f, nf(seed, e),
-                          nf(octaves, e), 0.43f, 8, "octave" + std::to_string(rho));
-        return clamp(mean + nf(scale, e) * n, 0.0f, 1.0f);
-    };
-    p.raw(i, e, which) =
-        select(which == 0,
-               around(GLARE_RN_RHO, GLARE_RN_SEED, GLARE_RN_OCTAVES, GLARE_RN_SCALE, 0.39f, 11.1f),
-               around(GLARE_NB_RHO, GLARE_NB_SEED, GLARE_NB_OCTAVES, GLARE_NB_SCALE, 0.5f, 7.7f));
+    auto field_of = [&](int rn, int nb) { return select(which == 0, nf(rn, e), nf(nb, e)); };
+    Expr cells = field_of(GLARE_RN_CELLS, GLARE_NB_CELLS);
+    Expr octaves = clamp(cast<int>(field_of(GLARE_RN_OCTAVES, GLARE_NB_OCTAVES)), 1, NOISE_OCTAVES);
+    if (lens) {
+        Buffer<float> all(ms_noise_draws::COUNT, "lensflare_noise_draws");
+        for (int n = 0; n < ms_noise_draws::COUNT; ++n)
+            all(n) = ms_noise_draws::ALL[n] * (1.0f / 65535.0f);
+        Var n("n");
+        p.draws(n) = all(n);
+        Expr u = (cast<float>(i) + 0.5f) / ANGLES;
+        Expr seed = cast<int>(field_of(GLARE_RN_SEED, GLARE_NB_SEED));
+        RDom o(0, NOISE_OCTAVES, "noise_octave");
+        o.where(o < octaves);
+        // (octave o's draws read at 2^o x the boil's position)
+        Expr zx = select(which == 1, nf(GLARE_NB_ZX, e), 0.0f) * cast<float>(1 << o);
+        Expr zy = select(which == 1, nf(GLARE_NB_ZY, e), 0.0f) * cast<float>(1 << o);
+        Expr lx = cast<int>(floor(zx)), ly = cast<int>(floor(zy));
+        Expr fx = zx - cast<float>(lx), fy = zy - cast<float>(ly);
+        // (octave o: K = cells x 2^o cells across the sector, x = u K; with y = x - 1,
+        // j = floor(y), t = y - j: controls j, j + 1, j + 2 (modulo K) weighted (1 - t)^2 / 2,
+        // 1/2 + t - t^2, t^2 / 2)
+        Expr K = max(cast<int>(cells) << o, 1);
+        Expr y = u * cast<float>(K) - 1.0f;
+        Expr j = cast<int>(floor(y)), t = y - floor(y);
+        auto control = [&](Expr m) {
+            Expr q = m % K + seed; // (Halide's %: 0 .. K - 1)
+            auto at = [&](int ax, int ay) {
+                return noise_draw(p.draws, which, o, lx + ax, ly + ay, q);
+            };
+            return (at(0, 0) * (1.0f - fx) + at(1, 0) * fx) * (1.0f - fy) +
+                   (at(0, 1) * (1.0f - fx) + at(1, 1) * fx) * fy;
+        };
+        Expr spline = 0.5f * (1.0f - t) * (1.0f - t) * control(j) +
+                      (0.5f + t - t * t) * control(j + 1) + 0.5f * t * t * control(j + 2);
+        // (weights 0.5^o / (2 (1 - 0.5^octaves)))
+        Expr weight = pow(0.5f, cast<float>(o)) / (2.0f * (1.0f - pow(0.5f, cast<float>(octaves))));
+        p.raw(i, e, which) = select(cells < 1.0f, field_of(GLARE_RN_FLAT, GLARE_NB_FLAT),
+                                    sum(weight * spline, "noise_octave_sum"));
+    } else {
+        Expr at = -PI + (cast<float>(i) + 0.5f) * (2.0f * PI / ANGLES);
+        auto around = [&](int rho, int seed, int octs, int scale, float mean, float shift) {
+            Expr n =
+                ms_noise::fbm(cos(at) * nf(rho, e) + shift, sin(at) * nf(rho, e) + 3.3f,
+                              nf(seed, e), nf(octs, e), 0.43f, 8, "octave" + std::to_string(rho));
+            return clamp(mean + nf(scale, e) * n, 0.0f, 1.0f);
+        };
+        p.raw(i, e, which) = select(
+            which == 0,
+            around(GLARE_RN_CELLS, GLARE_RN_SEED, GLARE_RN_OCTAVES, GLARE_RN_FLAT, 0.39f, 11.1f),
+            around(GLARE_NB_CELLS, GLARE_NB_SEED, GLARE_NB_OCTAVES, GLARE_NB_FLAT, 0.5f, 7.7f));
+    }
     p.thresholded(i, e) = threshold(p.raw(i, e, 1), nf(GLARE_NB_WIDTH, e), nf(GLARE_NB_SOFT, e));
-    RDom tap(0, TAPS, "tap");
     Expr blur = nf(GLARE_NB_BLUR, e);
-    Expr step = cast<int>(round(blur * ANGLES * ((cast<float>(tap) + 0.5f) / TAPS - 0.5f)));
-    Expr averaged =
-        select(blur > 0.0f, sum(p.thresholded((i + step + 4 * ANGLES) % ANGLES, e)) / TAPS,
-               p.thresholded(i, e));
+    Expr averaged;
+    if (lens) {
+        // (a triangle of half-width 0.21 blur x the places: a box of that width twice, from
+        // running sums S(k) of the places before k, S(k + ANGLES) = S(k) + the total, read
+        // linearly between the places)
+        Expr width = 0.21f * blur * ANGLES;
+        auto box = [&](Func &sums, Func in, const std::string &name) {
+            sums(i, e) = 0.0f;
+            RDom r(1, ANGLES, name);
+            sums(r, e) = sums(r - 1, e) + in(r - 1, e);
+            auto S = [&](Expr x) {
+                Expr k = cast<int>(floor(x)), f = x - floor(x);
+                Expr m = k % ANGLES;
+                return sums(m, e) + cast<float>(k / ANGLES) * sums(ANGLES, e) + f * in(m, e);
+            };
+            Expr c = cast<float>(i) + 0.5f;
+            return select(width > 1.0f, (S(c + width * 0.5f) - S(c - width * 0.5f)) / width,
+                          in(i, e));
+        };
+        p.boxed(i, e) = box(p.sums, p.thresholded, "noise_place");
+        averaged = box(p.sums2, p.boxed, "noise_place2");
+    } else {
+        RDom tap(0, TAPS, "tap");
+        Expr step = cast<int>(round(blur * ANGLES * ((cast<float>(tap) + 0.5f) / TAPS - 0.5f)));
+        averaged =
+            select(blur > 0.0f, sum(p.thresholded((i + step + 4 * ANGLES) % ANGLES, e)) / TAPS,
+                   p.thresholded(i, e));
+    }
     p.noises(i, e, which) = select(which == 0, p.raw(i, e, 0), averaged);
     Func noises = p.noises;
-    p.angular = [noises, slot_of](int k, Expr a, Expr el) {
+    // (Lens Flare: in each of the sector's repeats, GLARE_NOISE_REPEATS)
+    p.angular = [noises, slot_of, lens, nf, ANGLES](int k, Expr u, Expr th, Expr el) {
         Func n = noises;
-        Expr t = (a + PI) * (NOISE_ANGLES / (2.0f * PI)) - 0.5f;
-        Expr t0 = floor(t), w = t - t0;
-        Expr i0 = (cast<int>(t0) + NOISE_ANGLES) % NOISE_ANGLES, i1 = (i0 + 1) % NOISE_ANGLES;
         Expr row = clamp(slot_of(el), 0, GLARE_MAX_ELEMENTS - 1);
+        Expr ur = u * max(nf(GLARE_NOISE_REPEATS, row), 1.0f);
+        Expr t =
+            lens ? (ur - floor(ur)) * ANGLES - 0.5f : (th + PI) * (ANGLES / (2.0f * PI)) - 0.5f;
+        Expr t0 = floor(t), w = t - t0;
+        Expr i0 = (cast<int>(t0) + ANGLES) % ANGLES, i1 = (i0 + 1) % ANGLES;
         return n(i0, row, k) * (1.0f - w) + n(i1, row, k) * w;
     };
 }
@@ -191,6 +285,13 @@ inline Expr falloff_value(const Field &field, const ElementFrame &m, Expr e) {
            band_edge(m.clip_r - field(GLARE_CLIP_R, e));
 }
 
+// Where the element's angle is across its sector: 0 at its start, 1 at its end (a whole
+// turn: 0..1 around from the start), as sector_window's u.
+inline Expr sector_u(const Field &field, const ElementFrame &m, Expr e) {
+    Expr aphase = m.angle - field(GLARE_START, e);
+    return (aphase - 2.0f * PI * floor(aphase / (2.0f * PI))) / max(field(GLARE_WIDTH, e), 1e-6f);
+}
+
 // STOPS: the radius through the polygon (regular, or Lens Flare's irregular ones with the
 // noisy elements), the radius waves, and Lens Flare's radius noise.
 inline Expr stops_radius(const Field &field, const ElementFrame &m, Expr e, const Angular *noise) {
@@ -225,8 +326,9 @@ inline Expr stops_radius(const Field &field, const ElementFrame &m, Expr e, cons
     if (noise) {
         // (Lens Flare: the radius x r_noise_min..max by the radius noise)
         Expr lo_n = f(GLARE_RN_MIN), hi_n = f(GLARE_RN_MAX);
-        r = select(f(GLARE_RN_OCTAVES) > 0.0f,
-                   r / max(lo_n + (hi_n - lo_n) * (*noise)(0, m.th, e), 1e-3f), r);
+        r = select(
+            f(GLARE_RN_OCTAVES) > 0.0f,
+            r / max(lo_n + (hi_n - lo_n) * (*noise)(0, sector_u(field, m, e), m.th, e), 1e-3f), r);
     }
     return r;
 }
@@ -331,10 +433,26 @@ inline Expr rays_value(const Field &field, const ElementFrame &m, Expr dx, Expr 
     auto rnd = [&](int k) {
         return cast<float>(ms_noise::hash3(j, seed, k) & ms_noise::u32(0xffffff)) / 16777216.0f;
     };
+    // (Lens Flare: the reference's own draws, line j's u = frac(c + a s'), in 32-bit integers)
+    static const Halide::Buffer<uint32_t> table = [] {
+        Halide::Buffer<uint32_t> t(4, LENS_DRAW_LINES, "lens_ray_draws");
+        for (int k = 0; k < LENS_DRAW_LINES; ++k)
+            for (int i = 0; i < 4; ++i)
+                t(i, k) = lens_ray_draws[k][i];
+        return t;
+    }();
+    Expr measured_seed = cast<uint32_t>(max(f(GLARE_RAY_SEED), 0.0f));
+    Expr line = clamp(j, 0, LENS_DRAW_LINES - 1);
+    auto measured = [&](int which) {
+        Expr u = table(2 * which + 1, line) + table(2 * which, line) * measured_seed;
+        return cast<float>(u >> 8) / 16777216.0f;
+    };
+    Expr lens = f(GLARE_RAY_DRAWS) > 0.5f;
+    Expr u_length = select(lens, measured(1), rnd(1)), u_turn = select(lens, measured(0), rnd(2));
     Expr lmin = f(GLARE_RAY_MIN);
-    Expr Lj = L * select(lmin < 1.0f, lmin + (1.0f - lmin) * rnd(1), 1.0f);
+    Expr Lj = L * select(lmin < 1.0f, lmin + (1.0f - lmin) * u_length, 1.0f);
     Expr spacing = PI / select(lines > 0.0f, lines, 1.0f);
-    Expr ang = m.rot + cast<float>(j) * spacing + f(GLARE_RAY_JITTER) * (rnd(2) - 0.5f) * spacing;
+    Expr ang = m.rot + cast<float>(j) * spacing + f(GLARE_RAY_JITTER) * (u_turn - 0.5f) * spacing;
     Expr ca = cos(ang), sa = sin(ang); // (Lens Flare's frame q: the screen's, the same angle)
     // (Lens Flare: each line as long as the element's stretched ellipse along its angle in the
     // element's frame, the angle kept: L / sqrt((cos / kx)^2 + (sin / ky)^2); the reference's
@@ -386,7 +504,8 @@ inline Expr element_value(const Field &field, Expr dx, Expr dy, Expr c, Expr e,
     Expr shape = col * select(f(GLARE_SECTOR) != 0.0f, window, 1.0f) * f(GLARE_BOOST);
     Expr gradient = shape * waves;
     if (noise) { // (Lens Flare: x noise_brightness x its noise; with waves, as GLARE_WAVE_NOISE)
-        Expr nb = f(GLARE_NB), nv = (*noise)(1, m.th, e), mode = f(GLARE_WAVE_NOISE);
+        Expr nb = f(GLARE_NB), nv = (*noise)(1, sector_u(field, m, e), m.th, e);
+        Expr mode = f(GLARE_WAVE_NOISE);
         Expr both = nb != 0.0f && f(GLARE_WAVE) != 0.0f;
         gradient =
             select(nb == 0.0f, gradient, both && mode == 1.0f, shape * (waves + nb * nv),

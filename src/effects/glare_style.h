@@ -27,17 +27,22 @@ typedef struct {
 } MsGlareGlobals;
 
 // Lens Flare: MillSaph's own textures the lens asks for (an element's "image": {"generate":
-// "dirt" | "glint" | "ramp" | "iris", "seed", "amount", "scale", "detail", "sides",
-// "texels", "mean"}), each to generate (halide/lensflare_generator.cpp ms_lensflare_texture)
-// into the texels at `start`, after the lens's own images, then scaled to that mean (when
-// given: the mean of the image it stands for, in the disc inscribed in its centred square).
+// "dirt" | "glint" | "ramp" | "iris" | "field" | "measured", "seed", "amount", "scale",
+// "detail", "sides", "texels", "mean"; "measured": an image's statistics, "centres", "ellipse",
+// "profile", "detail", "chroma", "specks", tools/measure/texture_stats.py), each to generate
+// (halide/lensflare_generator.cpp ms_lensflare_texture) into the texels at `start`, after the
+// lens's own images, then scaled to that mean (when given: the mean of the image it stands
+// for, in the disc inscribed in its centred square, or in the part of it ("mean_radius") an
+// element shows).
 #define MS_LENS_MAX_GENERATED 16
 typedef struct {
     int kind; // GLARE_TEXTURE_*; -1: an image written in the element itself (its node)
     double seed, amount, scale, detail;
     double edge_x, edge_y; // "field": its fade to the edges (fractions of the half side)
     int sides, width, height;
-    double mean; // > 0: the texels' mean (over the channels) wanted
+    double mean;              // > 0: the texels' mean (over the channels) wanted
+    double mean_radius;       // where: the disc about the centre, 1 the inscribed one
+    float stats[GLARE_STATS]; // "measured": the image's statistics (glare_layout.h)
     size_t start;
     int node, channels; // (an image in the element: its node, 1 or 3 channels)
 } MsLensTexture;

@@ -191,13 +191,64 @@ void ms_lens_shift_edge(const GlareBuilder *b, int e, float *row, double stop, d
     row[GLARE_POS_Y] += (float)(shift * sin(row[GLARE_ROTATE]) * row[GLARE_REL_Y]);
 }
 
+// The polar flares' noises (glare_elements.h polar_noises): 2 floor(1.75 x frequency) cells
+// across the sector, each with a draw (lensflare_noise_draws.h) slid by the whole seed, a quadratic
+// B-spline of them; octaves of twice the cells, weights 0.5^k (summing to 1), at most
+// NOISE_OCTAVES. Under one cell (frequency < 4 / 7), a constant by the seed and the octave:
+// FLAT_DRAWS (radius noise, noise_brightness) for seeds 0 .. FLAT_SEEDS - 1 and octaves 0 .. 3,
+// MillSaph's own draws past them.
+#define NOISE_OCTAVES 8
+#define FLAT_SEEDS 21
+static const float FLAT_DRAWS[2][4][FLAT_SEEDS] = {
+    {{0.144f, 0.352f, 0.391f, 0.435f, 0.459f, 0.196f, 0.410f, 0.514f, 0.468f, 0.786f, 0.634f,
+      0.458f, 0.581f, 0.545f, 0.499f, 0.453f, 0.377f, 0.378f, 0.605f, 0.609f, 0.465f},
+     {0.644f, 0.266f, 0.375f, 0.768f, 0.656f, 0.513f, 0.796f, 0.862f, 0.520f, 0.307f, 0.490f,
+      0.538f, 0.423f, 0.564f, 0.589f, 0.441f, 0.274f, 0.464f, 0.556f, 0.372f, 0.636f},
+     {0.527f, 0.726f, 0.745f, 0.538f, 0.447f, 0.378f, 0.448f, 0.636f, 0.592f, 0.375f, 0.159f,
+      0.198f, 0.334f, 0.445f, 0.217f, 0.287f, 0.744f, 0.682f, 0.380f, 0.323f, 0.372f},
+     {0.232f, 0.371f, 0.632f, 0.493f, 0.291f, 0.631f, 0.790f, 0.613f, 0.715f, 0.783f, 0.360f,
+      0.152f, 0.312f, 0.597f, 0.710f, 0.380f, 0.242f, 0.159f, 0.111f, 0.352f, 0.502f}},
+    {{0.359f, 0.278f, 0.322f, 0.355f, 0.277f, 0.067f, 0.500f, 0.662f, 0.266f, 0.176f, 0.419f,
+      0.742f, 0.750f, 0.771f, 0.547f, 0.421f, 0.620f, 0.718f, 0.865f, 0.876f, 0.609f},
+     {0.645f, 0.363f, 0.458f, 0.442f, 0.313f, 0.444f, 0.467f, 0.438f, 0.653f, 0.625f, 0.339f,
+      0.631f, 0.886f, 0.736f, 0.519f, 0.313f, 0.233f, 0.509f, 0.753f, 0.751f, 0.621f},
+     {0.454f, 0.717f, 0.620f, 0.736f, 0.856f, 0.504f, 0.236f, 0.216f, 0.330f, 0.296f, 0.184f,
+      0.387f, 0.741f, 0.835f, 0.874f, 0.622f, 0.529f, 0.498f, 0.279f, 0.535f, 0.394f},
+     {0.746f, 0.657f, 0.611f, 0.714f, 0.849f, 0.535f, 0.454f, 0.671f, 0.420f, 0.424f, 0.408f,
+      0.413f, 0.667f, 0.826f, 0.517f, 0.136f, 0.183f, 0.153f, 0.028f, 0.057f, 0.455f}}};
+
+// A noise's cells (octave 0), whole seed, octaves and constant (when it has no cell) into the
+// row's fields from `cells` on (GLARE_*_CELLS, SEED, FLAT; OCTAVES apart); `which` 0 the
+// radius noise, 1 noise_brightness.
+static void noise_fields(const GlareBuilder *b, int e, int which, const char *freq_key,
+                         const char *octaves_key, float *cells, float *seed_out, float *octaves_out,
+                         float *flat) {
+    const double freq = fmax(get(b, e, freq_key, which ? 120.0 : 5.0), 0.0);
+    const int octaves = (int)fmin(fmax(get(b, e, octaves_key, 1.0), 1.0), NOISE_OCTAVES);
+    const double seed = floor(get(b, e, "rand_seed", 0.0));
+    *cells = (float)(2.0 * floor(fmin(1.75 * freq, 1e7)));
+    *seed_out = (float)seed;
+    *octaves_out = (float)octaves;
+    double sum = 0.0, total = 0.0;
+    for (int k = 0; k < octaves; ++k) {
+        const int s = (int)seed;
+        const double draw = seed >= 0.0 && seed < FLAT_SEEDS && k < 4
+                                ? FLAT_DRAWS[which][k][s]
+                                : random01(seed, 7919 + which, k);
+        sum += pow(0.5, k) * draw;
+        total += pow(0.5, k);
+    }
+    *flat = (float)(sum / total);
+}
+
 // A polar flare's radius noise and noise_brightness.
-void ms_lens_polar_noises(const GlareBuilder *b, int e, float *row) {
+// Glare's polar flares (glare_elements.h polar_noises, not lens): MillSaph's own noises.
+static void glare_polar_noises(const GlareBuilder *b, int e, float *row) {
     if (get(b, e, "r_noise_min", 1.0) != 1.0 || get(b, e, "r_noise_max", 1.0) != 1.0) {
         // The radius noise: x r_noise_min..max by MillSaph's noise around the element,
-        // about r_noise_freq^0.785 x 1.38 cycles a turn (as the reference's: 4.9 at 5, 14.5 at
-        // 20), mean 0.39 and sd 0.158 x the range at one octave (the reference's E[n] and
-        // E[n^2] from r_noise_min 0 and 0.5 over 12 seeds), octaves of persistence 0.43 averaged
+        // r_noise_freq^0.785 x 1.38 cycles a turn, mean 0.39 and sd 0.158 x the range at one
+        // octave, octaves of persistence 0.43 averaged (GLARE_RN_CELLS: the circle's radius,
+        // SEED: the third coordinate, FLAT: the octaves' sum's scale)
         const int octaves = (int)fmin(fmax(get(b, e, "r_noise_octaves", 1.0), 1.0), 8.0);
         double total = 0.0;
         for (int k = 0; k < octaves; ++k)
@@ -205,19 +256,15 @@ void ms_lens_polar_noises(const GlareBuilder *b, int e, float *row) {
         row[GLARE_RN_OCTAVES] = (float)octaves;
         row[GLARE_RN_MIN] = (float)get(b, e, "r_noise_min", 1.0);
         row[GLARE_RN_MAX] = (float)get(b, e, "r_noise_max", 1.0);
-        row[GLARE_RN_RHO] = (float)(0.529 * pow(fmax(get(b, e, "r_noise_freq", 5.0), 0.0), 0.785));
+        row[GLARE_RN_CELLS] =
+            (float)(0.529 * pow(fmax(get(b, e, "r_noise_freq", 5.0), 0.0), 0.785));
         row[GLARE_RN_SEED] = (float)(0.3 + 37.1 * get(b, e, "rand_seed", 0.0));
-        row[GLARE_RN_SCALE] = (float)(0.656 / total);
+        row[GLARE_RN_FLAT] = (float)(0.656 / total);
     }
     if (get(b, e, "noise_brightness", 0.0) != 0.0) {
-        // noise_brightness: x it x MillSaph's noise around the element (as the radius
-        // noise's: 0.5 + 0.4 x perlin, sd 0.1), thresholded by noise_width and
-        // noise_softness as the waves, averaged over blur_theta_map x a turn. The reference's
-        // noise is that narrow with noise_boil_speed (0.3 and up), twice as wide and about 0.04
-        // lower without it (hard thresholds at 5 widths x 6 frequencies, 5 to 1200; 6 seeds at
-        // 3, 20 and 120), between the two as exp(-speed / 0.157) (0 to 0.5): the scale 0.4 +
-        // 0.4 k, the mean 0.5 - 0.04 k at one octave (as a narrower width: the same threshold),
-        // k that factor; with more octaves, as much narrower as ours, its mean 0.5.
+        // noise_brightness: x it x MillSaph's noise around the element (0.5 + 0.4 x perlin),
+        // thresholded by noise_width and noise_softness as the waves, averaged over
+        // blur_theta_map x a turn; narrower with noise_boil_speed (exp(-speed / 0.157)).
         const int octaves = (int)fmin(fmax(get(b, e, "noise_octaves", 1.0), 1.0), 8.0);
         double total = 0.0;
         for (int k = 0; k < octaves; ++k)
@@ -229,11 +276,44 @@ void ms_lens_polar_noises(const GlareBuilder *b, int e, float *row) {
         const double lower = octaves > 1 ? 0.0 : 0.04 * still;
         row[GLARE_NB_WIDTH] = (float)(width >= 1.0 ? width : width - lower / (soft + 1.0));
         row[GLARE_NB_SOFT] = (float)get(b, e, "noise_softness", 1.0);
-        row[GLARE_NB_RHO] = (float)(0.529 * pow(fmax(get(b, e, "noise_freq", 120.0), 0.0), 0.785));
+        row[GLARE_NB_CELLS] =
+            (float)(0.529 * pow(fmax(get(b, e, "noise_freq", 120.0), 0.0), 0.785));
         row[GLARE_NB_SEED] = (float)(0.7 + 37.1 * get(b, e, "rand_seed", 0.0));
         row[GLARE_NB_OCTAVES] = (float)octaves;
-        row[GLARE_NB_SCALE] = (float)((0.4 + 0.4 * still) / total);
+        row[GLARE_NB_FLAT] = (float)((0.4 + 0.4 * still) / total);
         row[GLARE_NB_BLUR] = (float)fmin(fmax(get(b, e, "blur_theta_map", 0.0), 0.0), 1.0);
+    }
+}
+
+void ms_lens_polar_noises(const GlareBuilder *b, int e, float *row) {
+    if (!b->g->lens) {
+        glare_polar_noises(b, e, row);
+        return;
+    }
+    if (get(b, e, "r_noise_min", 1.0) != 1.0 || get(b, e, "r_noise_max", 1.0) != 1.0) {
+        // The radius noise: the radius x r_noise_min + (r_noise_max - r_noise_min) x the noise
+        // (not boiling)
+        noise_fields(b, e, 0, "r_noise_freq", "r_noise_octaves", &row[GLARE_RN_CELLS],
+                     &row[GLARE_RN_SEED], &row[GLARE_RN_OCTAVES], &row[GLARE_RN_FLAT]);
+        row[GLARE_RN_MIN] = (float)get(b, e, "r_noise_min", 1.0);
+        row[GLARE_RN_MAX] = (float)get(b, e, "r_noise_max", 1.0);
+    }
+    if (get(b, e, "noise_brightness", 0.0) != 0.0) {
+        // noise_brightness: x it x the noise thresholded by noise_width and noise_softness as
+        // the waves, averaged over blur_theta_map x the sector.
+        noise_fields(b, e, 1, "noise_freq", "noise_octaves", &row[GLARE_NB_CELLS],
+                     &row[GLARE_NB_SEED], &row[GLARE_NB_OCTAVES], &row[GLARE_NB_FLAT]);
+        row[GLARE_NB] = (float)get(b, e, "noise_brightness", 0.0);
+        row[GLARE_NB_WIDTH] = (float)get(b, e, "noise_width", 0.3);
+        row[GLARE_NB_SOFT] = (float)get(b, e, "noise_softness", 1.0);
+        row[GLARE_NB_BLUR] = (float)fmin(fmax(get(b, e, "blur_theta_map", 0.0), 0.0), 1.0);
+        // noise_boil_speed s: the draws read between their layers (bilinearly) at s x the
+        // hotspot's offset from the frame's centre (half a pixel right and down) / a sixth of the
+        // frame's width, along each axis (no change over time but by the hotspot's moves)
+        const MsGlareGlobals *g = b->g;
+        const double boil = get(b, e, "noise_boil_speed", 0.0) * 6.0 / fmax(g->frame_width, 1.0);
+        row[GLARE_NB_ZX] = (float)(boil * (g->hotspot[0] - 0.5 * g->frame_width - 0.5));
+        row[GLARE_NB_ZY] = (float)(boil * (g->hotspot[1] - 0.5 * g->frame_height + 0.5));
     }
 }
 
@@ -442,15 +522,61 @@ static int written(GlareBuilder *b, int image, int *w, int *h, size_t *start) {
     return 1;
 }
 
+// Up to `count` numbers of the JSON list `list` (nested lists flattened) into `out`; how many.
+static int numbers(const MsJson *nodes, int list, float *out, int count) {
+    int n = 0;
+    for (int m = list >= 0 && (nodes[list].type == MS_JSON_ARRAY) ? nodes[list].first : -1;
+         m >= 0 && n < count; m = nodes[m].next)
+        if (nodes[m].type == MS_JSON_ARRAY)
+            n += numbers(nodes, m, out + n, count - n);
+        else
+            out[n++] = (float)nodes[m].number;
+    return n;
+}
+
+// A "measured" texture's statistics (tools/measure/texture_stats.py) into its row
+// (glare_layout.h GLARE_STATS_*; angles to radians).
+static void measured_stats(const MsJson *nodes, int image, float *stats) {
+    float v[GLARE_STATS];
+    memset(stats, 0, GLARE_STATS * sizeof *stats);
+    numbers(nodes, ms_json_member(nodes, image, "centres"), stats + GLARE_STATS_CENTRES, 6);
+    stats[GLARE_STATS_ELONGATION] = 1.0f;
+    if (numbers(nodes, ms_json_member(nodes, image, "ellipse"), v, 2) == 2) {
+        stats[GLARE_STATS_ELONGATION] = v[0];
+        stats[GLARE_STATS_ANGLE] = (float)(v[1] * RADIANS);
+    }
+    // detail: contrast, frequency, slope, anisotropy, angle of the streaks, skew
+    if (numbers(nodes, ms_json_member(nodes, image, "detail"), v, 6) == 6) {
+        stats[GLARE_STATS_CONTRAST] = v[0];
+        stats[GLARE_STATS_FREQUENCY] = v[1];
+        stats[GLARE_STATS_SLOPE] = v[2];
+        stats[GLARE_STATS_ANISOTROPY] = v[3];
+        stats[GLARE_STATS_STREAKS] = (float)(v[4] * RADIANS);
+        stats[GLARE_STATS_SKEW] = v[5];
+    }
+    stats[GLARE_STATS_CHROMA] = (float)ms_json_get(nodes, image, "chroma", 0.0);
+    if (numbers(nodes, ms_json_member(nodes, image, "specks"), v, 2) == 2) {
+        stats[GLARE_STATS_SPECKS] = v[0];
+        stats[GLARE_STATS_SPECK_SIZE] = v[1];
+    }
+    numbers(nodes, ms_json_member(nodes, image, "profile"), stats + GLARE_STATS_PROFILE,
+            3 * GLARE_PROFILE_BINS);
+    if (numbers(nodes, ms_json_member(nodes, image, "shards"), v, GLARE_SHARD_FIELDS) !=
+        GLARE_SHARD_FIELDS)
+        return;
+    memcpy(stats + GLARE_STATS_SHARDS, v, GLARE_SHARD_FIELDS * sizeof *v);
+    stats[GLARE_STATS_SHARDS] = fminf(fmaxf(v[0], 0.0f), GLARE_MAX_SHARDS);
+}
+
 // One of MillSaph's own textures, as `image` ({"generate": ...}) asks: added to
 // the ones to generate (the same settings: the same texture); its size and first texel.
 static int generated(GlareBuilder *b, int image, int *w, int *h, size_t *start) {
     // ("field": a plain colour, "color" [r, g, b], as amount, scale, detail)
-    static const char *const kinds[] = {"dirt", "glint", "ramp", "iris", "field"};
-    static const int sizes[] = {512, 256, 128, 256, 64}; // texels a side by default
+    static const char *const kinds[] = {"dirt", "glint", "ramp", "iris", "field", "measured"};
+    static const int sizes[] = {512, 256, 128, 256, 64, 384}; // texels a side by default
     MsLensTextures *t = b->textures;
     int kind = -1;
-    for (int k = 0; k < 5; ++k)
+    for (int k = 0; k < 6; ++k)
         if (ms_json_is(b->nodes, image, "generate", kinds[k]))
             kind = k;
     if (!t || kind < 0)
@@ -466,8 +592,9 @@ static int generated(GlareBuilder *b, int image, int *w, int *h, size_t *start) 
             color[i] = b->nodes[m].number;
     }
     // (a "field": "aspect" its width / height, "edges" [x, y] its fades to the edges)
-    const double aspect =
-        kind == 4 ? fmin(fmax(ms_json_get(b->nodes, image, "aspect", 1.0), 0.05), 20.0) : 1.0;
+    const double aspect = kind == GLARE_TEXTURE_FIELD || kind == GLARE_TEXTURE_MEASURED
+                              ? fmin(fmax(ms_json_get(b->nodes, image, "aspect", 1.0), 0.05), 20.0)
+                              : 1.0;
     double edges[2] = {0.0, 0.0};
     if (kind == 4) {
         const int list = ms_json_member(b->nodes, image, "edges");
@@ -492,6 +619,9 @@ static int generated(GlareBuilder *b, int image, int *w, int *h, size_t *start) 
     want.width = aspect >= 1.0 ? side : (int)fmax(round(side * aspect), 2.0);
     want.height = aspect >= 1.0 ? (int)fmax(round(side / aspect), 2.0) : side;
     want.mean = ms_json_get(b->nodes, image, "mean", 0.0);
+    want.mean_radius = fmin(fmax(ms_json_get(b->nodes, image, "mean_radius", 1.0), 0.05), 1.0);
+    if (kind == GLARE_TEXTURE_MEASURED)
+        measured_stats(b->nodes, image, want.stats);
     want.start = t->texels;
     want.node = -1;
     want.channels = 3;
@@ -500,7 +630,8 @@ static int generated(GlareBuilder *b, int image, int *w, int *h, size_t *start) 
         if (have->kind == want.kind && have->seed == want.seed && have->amount == want.amount &&
             have->scale == want.scale && have->detail == want.detail && have->sides == want.sides &&
             have->width == want.width && have->height == want.height && have->mean == want.mean &&
-            have->edge_x == want.edge_x && have->edge_y == want.edge_y) {
+            have->mean_radius == want.mean_radius && have->edge_x == want.edge_x &&
+            have->edge_y == want.edge_y && !memcmp(have->stats, want.stats, sizeof want.stats)) {
             *w = have->width, *h = have->height, *start = have->start;
             return 1;
         }

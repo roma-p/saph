@@ -10,6 +10,8 @@
 #define GLARE_MAX_ROWS (16 * GLARE_MAX_ELEMENTS)
 #define GLARE_MAX_STOPS 32 // colour stops of an element
 #define GLARE_MAX_LINES 64 // ray lines of a rays element
+// Lens Flare's rays: their seed's whole part modulo this (lensflare_draws.h)
+#define LENS_DRAW_SEEDS 1048576
 #define GLARE_MAX_SIDES 16 // sides of a polygon
 
 // An element's kind (GLARE_KIND).
@@ -37,7 +39,46 @@ enum {
     GLARE_TEXTURE_RAMP = 2,  // a rainbow ramp, radial or across
     GLARE_TEXTURE_IRIS = 3,  // an iris: a polygon of blades with fine streaks and ripples
     GLARE_TEXTURE_FIELD = 4, // a plain colour (amount, scale, detail: its red, green, blue)
+    // a texture made from an image's statistics (GLARE_STATS_*): its colours over an
+    // elliptical radius, a noise of its spectrum, streaks, contrast and colour, its specks
+    GLARE_TEXTURE_MEASURED = 5,
 };
+
+// A measured texture's statistics (tools/measure/texture_stats.py; q: the texture's centre at
+// 0, y up, 1 = half its shorter side), in a row of GLARE_STATS floats:
+enum {
+    GLARE_STATS_CENTRES = 0,     // each channel's centre (x, y): 6 floats
+    GLARE_STATS_ELONGATION = 6,  // the ellipse's axes ratio (>= 1), area kept
+    GLARE_STATS_ANGLE = 7,       // its long axis (radians, CCW from +x)
+    GLARE_STATS_CONTRAST = 8,    // the detail's standard deviation (x the profile)
+    GLARE_STATS_FREQUENCY = 9,   // the frequency under which half its power lies (cycles / q)
+    GLARE_STATS_SLOPE = 10,      // its power spectrum's slope (log / log)
+    GLARE_STATS_ANISOTROPY = 11, // its streaks: anisotropy 0..1 (structure tensor)
+    GLARE_STATS_STREAKS = 12,    // their angle (radians)
+    GLARE_STATS_SKEW = 13,       // its lognormal shape (skewness: bright filaments > 0)
+    GLARE_STATS_CHROMA = 14,     // each channel's own departure (colour noise)
+    GLARE_STATS_SPECKS = 15,     // isolated bright points per q^2
+    GLARE_STATS_SPECK_SIZE = 16, // their half width (q)
+    GLARE_STATS_PROFILE = 24,    // each channel's mean over the radius: GLARE_PROFILE_BINS each
+    GLARE_PROFILE_BINS = 32,     // from radius 0 to GLARE_PROFILE_REACH
+    // its shards (a streak photo's thin sharp pieces; count 0: none), in this order:
+    GLARE_STATS_SHARDS = 120,  // count (at most GLARE_MAX_SHARDS)
+    GLARE_SHARD_DISTANCE = 1,  // their centre's distance to the texture's (mean, sd; q)
+    GLARE_SHARD_ANGLE = 3,     // their axis (mean, sd; degrees)
+    GLARE_SHARD_LENGTH = 5,    // (mean, sd; q)
+    GLARE_SHARD_WIDTH = 7,     // at half their peak (q)
+    GLARE_SHARD_SHARPNESS = 8, // their profile across: exp(-ln 2 |2 t / width|^sharpness)
+    GLARE_SHARD_ALIGNED = 9,   // 0..1: how much they lie along the direction to the centre
+    GLARE_SHARD_SHARE = 10,    // their share of the image's light (the profile keeps the rest)
+    GLARE_SHARD_PEAK = 11,     // their peak
+    GLARE_SHARD_ACROSS = 12,   // each channel's offset across them (widths): 3 floats
+    GLARE_SHARD_ALONG = 15,    // and along them (lengths): 3 floats
+    GLARE_SHARD_COLOUR = 18,   // their colour (largest channel 1): 3 floats
+    GLARE_SHARD_FIELDS = 21,
+    GLARE_MAX_SHARDS = 8,
+    GLARE_STATS = 144,
+};
+#define GLARE_PROFILE_REACH 1.6f
 
 // Lens Flare's images: their texels (RGB floats, row 0 first, one image after the other)
 // in an image GLARE_TEXEL_ROW floats wide.
@@ -73,20 +114,26 @@ enum {
     GLARE_RN_OCTAVES,     // Lens Flare, radius noise (r_noise): octaves (0: none)
     GLARE_RN_MIN,         // its radius scale at the noise's 0 and 1
     GLARE_RN_MAX,
-    GLARE_RN_RHO,     // the radius of the circle the noise is read on (its frequency)
-    GLARE_RN_SEED,    // the noise's third coordinate
-    GLARE_RN_SCALE,   // the noise 0.47 + this x its octaves' sum (about 0..1)
+    GLARE_RN_CELLS,   // its cells across the sector (octave 0; 0: the noise a constant)
+    GLARE_RN_SEED,    // the whole seed (the cells' first draw)
+    GLARE_RN_FLAT,    // the constant noise when there is no cell (Glare: CELLS the radius of
+                      // the circle its noise is read on, SEED the third coordinate, FLAT the
+                      // octaves' scale; glare_elements.h polar_noises)
     GLARE_WAVE_LENS,  // 1 (Lens Flare): the waves x wave_brightness, by width and softness
     GLARE_WAVE_SOFT,  // wave_softness
     GLARE_WAVE_PHASE, // wave_phase
     GLARE_NB,         // Lens Flare, noise_brightness: x this x the thresholded noise (0: none)
     GLARE_NB_WIDTH,   // noise_width, noise_softness: the threshold, as the waves'
     GLARE_NB_SOFT,
-    GLARE_NB_RHO,  // as GLARE_RN_*: the circle's radius, the third coordinate, octaves,
-    GLARE_NB_SEED, // the scale of the octaves' sum (0.5 + this x the sum)
+    GLARE_NB_CELLS, // as GLARE_RN_*: cells, seed, octaves, the constant without cells
+    GLARE_NB_SEED,
     GLARE_NB_OCTAVES,
-    GLARE_NB_SCALE,
-    GLARE_NB_BLUR,    // blur_theta_map: the thresholded noise averaged over this x a turn
+    GLARE_NB_FLAT,
+    GLARE_NB_BLUR, // blur_theta_map: the thresholded noise averaged over this x the sector
+    GLARE_NB_ZX,   // noise_boil_speed: where its draws are read between their layers (x, y)
+    GLARE_NB_ZY,
+    // Lens Flare: the noises' repeats across the sector (ms_lensflare.c share_noises)
+    GLARE_NOISE_REPEATS,
     GLARE_NOISE_SLOT, // Lens Flare: the row of the noise rows with its noises (the rows
                       // of a motion blur's times share them)
     GLARE_TN_AMP,     // Lens Flare, noise_amp: x max(1 + this x a fbm, 0) (0: none), the
@@ -119,11 +166,13 @@ enum {
     GLARE_RAY_MIN,  // RAYS: the shortest line / the longest (1: all the longest)
     GLARE_RAY_SEED, // RAYS: the lines' random lengths and turns: seed, jitter_angles
     GLARE_RAY_JITTER,
-    GLARE_START,    // the sector's start angle (and the polygon's first vertex)
-    GLARE_WIDTH,    // the sector's angular width (2 pi: whole)
-    GLARE_SOFTNESS, // arc_edge_softness
-    GLARE_REPEATS,  // the angular window's repeats
-    GLARE_SIDES,    // polygon sides (0: a circle)
+    GLARE_RAY_DRAWS, // RAYS: 1 the Lens Flare's measured draws (lensflare_draws.h; the seed
+                     // then floor(rand_seed) mod 2^20), 0 MillSaph's own (Glare)
+    GLARE_START,     // the sector's start angle (and the polygon's first vertex)
+    GLARE_WIDTH,     // the sector's angular width (2 pi: whole)
+    GLARE_SOFTNESS,  // arc_edge_softness
+    GLARE_REPEATS,   // the angular window's repeats
+    GLARE_SIDES,     // polygon sides (0: a circle)
     // Lens Flare: 1 when the polygon is irregular (random_side_lengths), its vertices' angles
     // from the first (GLARE_START), increasing, then 2 pi, then more than 2 pi up to
     // GLARE_MAX_SIDES (else regular: GLARE_SIDES alone)

@@ -17,11 +17,10 @@ static void scale_gain(float *row, const double gain[3]) {
 // A rays element (its size `size` x S pixels; `bright`: its brightness, `gain` the Lens
 // Flare's factors there): floor(ray_number / 2) lines; the length L = 2 S size x Rays Length x
 // radius_range's largest, cut at L unstretched; the width without Rays Length. Each line
-// its own length in radius_range, min + (max - min) u (u: MillSaph's random by the
-// line and rand_seed's whole part; the reference's mean energies linear in min, x 0.21 to 0.64
-// at [0, 1] by the seed, 0.45 over 20 lines), turned by
-// jitter_angles x (u' - 0.5) x the lines' spacing (Glare too: its mean energies over seeds
-// as the lengths uniform in the range); stretched as
+// its own length in radius_range, min + (max - min) u, turned by jitter_angles x (u' - 0.5) x
+// the lines' spacing; u, u': Lens Flare: the reference's own draws, measured
+// (halide/lensflare_draws.h); Glare: MillSaph's random by the line and rand_seed's whole
+// part (its mean energies over seeds as the lengths uniform in the range); stretched as
 // the element's ellipse along each line's own angle (its angle kept).
 static void add_rays(GlareBuilder *b, int e, float *row, double size, double bright,
                      const double gain[3]) {
@@ -44,6 +43,13 @@ static void add_rays(GlareBuilder *b, int e, float *row, double size, double bri
     row[GLARE_RAY_MIN] = (float)(range[1] > 0 ? fmin(range[0] / range[1], 1.0) : 1.0);
     row[GLARE_RAY_SEED] = (float)get(b, e, "rand_seed", 0.0);
     row[GLARE_RAY_JITTER] = (float)get(b, e, "jitter_angles", 0.0);
+    if (g->lens) {
+        // the reference's own draws (halide/lensflare_draws.h): the seed's whole part modulo
+        // 2^20 (negative ones too)
+        const double whole = floor(get(b, e, "rand_seed", 0.0));
+        row[GLARE_RAY_SEED] = (float)(whole - LENS_DRAW_SEEDS * floor(whole / LENS_DRAW_SEEDS));
+        row[GLARE_RAY_DRAWS] = 1.0f;
+    }
     if (g->lens)
         ms_lens_streaks(b, e, row);
     for (int c = 0; c < 3; ++c)

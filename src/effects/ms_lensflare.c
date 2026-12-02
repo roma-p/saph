@@ -449,7 +449,8 @@ static int same_texture(const MsLensTexture *a, const MsLensTexture *b) {
     return a->kind == b->kind && a->seed == b->seed && a->amount == b->amount &&
            a->scale == b->scale && a->detail == b->detail && a->sides == b->sides &&
            a->width == b->width && a->height == b->height && a->mean == b->mean &&
-           a->edge_x == b->edge_x && a->edge_y == b->edge_y;
+           a->mean_radius == b->mean_radius && a->edge_x == b->edge_x && a->edge_y == b->edge_y &&
+           !memcmp(a->stats, b->stats, sizeof a->stats);
 }
 
 // Texture t into `out` (its width x height x 3 floats): from the cache, or generated (on the
@@ -465,13 +466,14 @@ static int texture(const MsLensTexture *t, float *out) {
             return 0;
         }
     ms_mutex_unlock(&texture_lock);
-    MsImage image;
+    MsImage image, stats;
     ms_image(&image, out, (ptrdiff_t)t->width * 3, t->width, t->height, 3);
-    const int status = MS_KERNEL(MS_K_LENSFLARE_TEXTURE, MS_API_CPU, MS_INT("kind", t->kind),
-                                 MS_FLOAT("seed", t->seed), MS_FLOAT("amount", t->amount),
-                                 MS_FLOAT("scale", t->scale), MS_FLOAT("detail", t->detail),
-                                 MS_INT("sides", t->sides), MS_FLOAT("edge_x", t->edge_x),
-                                 MS_FLOAT("edge_y", t->edge_y), MS_IMAGE("texture", &image));
+    ms_image(&stats, t->stats, GLARE_STATS, GLARE_STATS, 1, 1);
+    const int status = MS_KERNEL(
+        MS_K_LENSFLARE_TEXTURE, MS_API_CPU, MS_INT("kind", t->kind), MS_FLOAT("seed", t->seed),
+        MS_FLOAT("amount", t->amount), MS_FLOAT("scale", t->scale), MS_FLOAT("detail", t->detail),
+        MS_INT("sides", t->sides), MS_FLOAT("edge_x", t->edge_x), MS_FLOAT("edge_y", t->edge_y),
+        MS_IMAGE("stats", &stats), MS_IMAGE("texture", &image));
     if (status == 0 && t->mean > 0.0) { // scaled to the mean wanted (where the lens shows it:
         double sum = 0.0; // in the disc inscribed in the texture), the image's it stands for
         size_t count = 0;
@@ -480,7 +482,7 @@ static int texture(const MsLensTexture *t, float *out) {
             for (int x = 0; x < t->width; ++x) {
                 const double dx = (x + 0.5 - 0.5 * t->width) / side;
                 const double dy = (y + 0.5 - 0.5 * t->height) / side;
-                if (dx * dx + dy * dy > 0.25)
+                if (dx * dx + dy * dy > 0.25 * t->mean_radius * t->mean_radius)
                     continue;
                 const float *p = out + ((size_t)y * t->width + x) * 3;
                 sum += (double)p[0] + p[1] + p[2];
@@ -720,20 +722,30 @@ static int build_rows(const MsRender *r, const char *lens, MsJson *nodes, int ma
 // The noisy rows' noises (radius noise, noise_brightness, the rays' streaks: the lens's
 // alone), computed once for each different one (the motion blur's times share them): the
 // noise rows, each noisy row's GLARE_NOISE_SLOT.
+static int same_polar(const float *a, const float *b) {
+    const size_t polar = (GLARE_NB_ZY + 1 - GLARE_RN_OCTAVES) * sizeof(float);
+    return !memcmp(a + GLARE_RN_OCTAVES, b + GLARE_RN_OCTAVES, polar);
+}
+
 static int same_noises(const float *a, const float *b) {
-    const size_t polar = (GLARE_NB_BLUR + 1 - GLARE_RN_OCTAVES) * sizeof(float);
     const size_t streaks = (GLARE_STREAK_SEED + 1 - GLARE_STREAK_AMP) * sizeof(float);
-    return !memcmp(a + GLARE_RN_OCTAVES, b + GLARE_RN_OCTAVES, polar) &&
+    return same_polar(a, b) && a[GLARE_NOISE_REPEATS] == b[GLARE_NOISE_REPEATS] &&
            !memcmp(a + GLARE_STREAK_AMP, b + GLARE_STREAK_AMP, streaks);
 }
 
+// (a polar flare's noises across each of its sector's repeats; an element with the same noises
+// as the noisy element before it: across that one's repeats)
 static void share_noises(float (*rows)[GLARE_FIELDS], int count,
                          float (*noise_rows)[GLARE_FIELDS]) {
     int noises = 0;
+    const float *before = NULL;
     for (int e = 0; e < count; ++e) {
         float *row = rows[e];
         if (!(row[GLARE_RN_OCTAVES] > 0 || row[GLARE_NB] != 0 || row[GLARE_STREAK_AMP] != 0))
             continue;
+        row[GLARE_NOISE_REPEATS] =
+            before && same_polar(before, row) ? before[GLARE_NOISE_REPEATS] : row[GLARE_REPEATS];
+        before = row;
         int k = 0;
         while (k < noises && !same_noises(noise_rows[k], row))
             ++k;

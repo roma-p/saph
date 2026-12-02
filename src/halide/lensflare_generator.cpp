@@ -10,7 +10,8 @@
 //   ms_lensflare_glow       the Diffraction Glow added: the Occlusion input's edges near the
 //                           hotspot, blurred, x how much of the flare shows
 //   ms_lensflare_texture    one of MillSaph's own textures (lens dirt, a prism glint, a
-//                           rainbow ramp, an iris), generated before the rest (on the CPU)
+//                           rainbow ramp, an iris, a colour field, or one made from an
+//                           image's statistics), generated before the rest (on the CPU)
 //   ms_lensflare_finish     Brightness x Color, Hue Shift, Saturation, Blur Flare, then
 //                           combined with the Source x Bg Brightness (Screen, Add or the flare
 //                           alone), Tint Bg Whites, Affect Alpha
@@ -32,6 +33,30 @@ namespace {
 Var x("x"), y("y"), c("c"), e("e");
 
 Expr luma(Expr r, Expr g, Expr b) { return 0.3125f * r + 0.5f * g + 0.1875f * b; }
+
+// A measured texture's noise cells per cycle of its half-power frequency, its contrast and
+// skewness for the image's (what clipping and the floor at 0 take away), its colour noise's
+// frequency (the image's colours vary over larger areas than its luma) and its specks'
+// brightness over the profile (fitted on the presets' images: the texture measured as they are).
+const float MEASURED_FREQUENCY = 1.0f;
+const float MEASURED_CONTRAST = 1.3f;
+const float MEASURED_SKEW = 1.0f;
+const float MEASURED_CHROMA_FREQUENCY = 0.5f;
+const float MEASURED_SPECK = 0.5f;
+// A measured texture's shards: their length and width for the image's (the taper and the
+// threshold the measure cuts them at), their glow's width (the light they leave around
+// them, x their width)
+const float SHARD_LENGTH = 1.35f;
+const float SHARD_WIDTH = 1.3f;
+const float SHARD_GLOW = 3.0f;
+// (their light for the image's, as the elements show them: fitted on the streak photos'
+// elements alone, mean colour 0.7 of the reference's at 1)
+const float SHARD_BRIGHT = 1.35f;
+// The circles about the centre its detail is evened over, the points on each, and the arcs
+// of each evened apart.
+const int MEASURED_RINGS = 64;
+const int MEASURED_ANGLES = 96;
+const int MEASURED_SECTORS = 8;
 
 } // namespace
 
@@ -164,7 +189,7 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
         ms_glare::PolarNoises pn;
         ms_glare::polar_noises(pn, noise_field, [&](Expr el) {
             return cast<int>(field(GLARE_NOISE_SLOT, el));
-        });
+        }, true);
         const int ANGLES = ms_glare::NOISE_ANGLES;
         Var i = pn.i, which = pn.which;
         Func thresholded = pn.thresholded, noises = pn.noises;
@@ -282,6 +307,9 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
         profile.compute_root().bound(c, 0, 3).reorder(k, c, e);
         noises.compute_root().bound(i, 0, ANGLES).bound(e, 0, GLARE_MAX_ELEMENTS).bound(which, 0, 2);
         thresholded.compute_root().bound(i, 0, ANGLES).bound(e, 0, GLARE_MAX_ELEMENTS);
+        pn.sums.compute_root().bound(i, 0, ANGLES + 1).bound(e, 0, GLARE_MAX_ELEMENTS);
+        pn.boxed.compute_root().bound(i, 0, ANGLES).bound(e, 0, GLARE_MAX_ELEMENTS);
+        pn.sums2.compute_root().bound(i, 0, ANGLES + 1).bound(e, 0, GLARE_MAX_ELEMENTS);
         streak_table.compute_root().bound(si, 0, STREAK_SAMPLES).bound(e, 0, GLARE_MAX_ELEMENTS);
         if (gpu) {
             Var io("io"), ii("ii");
@@ -289,12 +317,24 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
             Var ko("ko"), ki("ki");
             profile.gpu_tile(k, ko, ki, 128);
             thresholded.gpu_tile(i, io, ii, 64);
+            // (the running sums: a thread per noise slot)
+            Var eo("eo"), ei("ei");
+            pn.sums.gpu_tile(i, io, ii, 64);
+            pn.sums.update().split(e, eo, ei, GLARE_MAX_ELEMENTS).gpu_blocks(eo).gpu_threads(ei);
+            pn.boxed.gpu_tile(i, io, ii, 64);
+            pn.sums2.gpu_tile(i, io, ii, 64);
+            pn.sums2.update().split(e, eo, ei, GLARE_MAX_ELEMENTS).gpu_blocks(eo).gpu_threads(ei);
             Var so("so"), sj("sj");
             streak_table.gpu_tile(si, so, sj, 64);
         } else {
             noises.parallel(e).vectorize(i, 8);
             profile.parallel(e).vectorize(k, 8);
             thresholded.parallel(e).vectorize(i, 8);
+            pn.sums.vectorize(i, 8);
+            pn.sums.update().parallel(e);
+            pn.boxed.parallel(e).vectorize(i, 8);
+            pn.sums2.vectorize(i, 8);
+            pn.sums2.update().parallel(e);
             streak_table.parallel(e).vectorize(si, 8);
         }
         sum_of.update(0).reorder(c, el);
@@ -369,6 +409,7 @@ class LensFlareTexture : public Generator<LensFlareTexture> {
     Input<float> seed{"seed"}, amount{"amount"}, scale{"scale"}, detail{"detail"};
     Input<int> sides{"sides"};
     Input<float> edge_x{"edge_x"}, edge_y{"edge_y"}; // FIELD: its fade to the edges
+    Input<Buffer<float, 2>> stats{"stats"}; // MEASURED: GLARE_STATS floats (glare_layout.h)
     Output<Buffer<float, 3>> texture{"texture"}; // RGB, row 0 at the top
 
     void generate() {
@@ -476,6 +517,176 @@ class LensFlareTexture : public Generator<LensFlareTexture> {
         };
         Expr field_window = fade_to(u, edge_x) * fade_to(v, edge_y);
 
+        // MEASURED: an image's statistics. Each channel its profile over an elliptical radius
+        // around its own centre; x a detail of the image's spectrum (octaves of noise from its
+        // half-power frequency, the persistence of its slope), streaks (the noise stretched
+        // along their angle), contrast, skewness (lognormal) and colour noise; specks added.
+        auto st = [&](int i) { return stats(i, 0); };
+        auto st_at = [&](Expr i) { return stats(clamp(i, 0, GLARE_STATS - 1), 0); };
+        // q: the centre 0, y up, 1 = half the shorter side
+        Expr half = min(w, h) * 0.5f;
+        Expr qx = (cast<float>(x) + 0.5f - w * 0.5f) / half;
+        Expr qy = (h * 0.5f - cast<float>(y) - 0.5f) / half;
+        Expr elong = clamp(st(GLARE_STATS_ELONGATION), 1.0f, 8.0f);
+        Expr ea = st(GLARE_STATS_ANGLE);
+        // channel ch's profile at (px, py)
+        auto profile_at = [&](Expr px, Expr py, Expr ch) {
+            Expr cdx = px - st_at(GLARE_STATS_CENTRES + 2 * ch);
+            Expr cdy = py - st_at(GLARE_STATS_CENTRES + 2 * ch + 1);
+            Expr along = cdx * cos(ea) + cdy * sin(ea), across = -cdx * sin(ea) + cdy * cos(ea);
+            Expr radius = sqrt(along * along / elong + across * across * elong);
+            Expr bin = clamp(radius * (GLARE_PROFILE_BINS / GLARE_PROFILE_REACH) - 0.5f, 0.0f,
+                             float(GLARE_PROFILE_BINS - 1));
+            Expr b0 = clamp(cast<int>(floor(bin)), 0, GLARE_PROFILE_BINS - 2);
+            Expr bf = bin - cast<float>(b0);
+            Expr first = GLARE_STATS_PROFILE + ch * GLARE_PROFILE_BINS + b0;
+            return st_at(first) * (1.0f - bf) + st_at(first + 1) * bf;
+        };
+        Expr profile = profile_at(qx, qy, c);
+        // the detail's noise: f0 cells a unit of q, stretched k along the streaks (area kept)
+        Expr aniso = clamp(st(GLARE_STATS_ANISOTROPY), 0.0f, 0.95f);
+        Expr k = min(sqrt((1.0f + aniso) / (1.0f - aniso)), 6.0f);
+        Expr sa = st(GLARE_STATS_STREAKS);
+        Expr f0 = clamp(st(GLARE_STATS_FREQUENCY) * MEASURED_FREQUENCY, 0.25f, 64.0f);
+        // 2D power per frequency f^(2 log2 p - 2): p from the slope
+        Expr persistence = clamp(pow(2.0f, (st(GLARE_STATS_SLOPE) + 2.0f) * 0.5f), 0.15f, 0.7f);
+        // octaves up to a cycle per 4 texels at most (finer: aliased into grain where the
+        // texture is drawn small)
+        Expr octaves =
+            clamp(cast<int>(floor(log(half / (4.0f * f0)) / float(std::log(2.0)))) + 1, 1, 6);
+        Expr norm = 0.28f * sqrt((1.0f - pow(persistence, 2.0f * cast<float>(octaves))) /
+                                 (1.0f - persistence * persistence)); // the fbm's sd
+        Expr skew = clamp(st(GLARE_STATS_SKEW) * MEASURED_SKEW, -2.0f, 2.0f);
+        Expr contrast = MEASURED_CONTRAST * st(GLARE_STATS_CONTRAST);
+        // the detail (lognormal of the noise, x a colour noise) at (px, py) in q, channel ch
+        auto detail_at = [&](Expr px, Expr py, Expr ch, const std::string &name) {
+            Expr nx = (px * cos(sa) + py * sin(sa)) * f0 / sqrt(k) + s * 0.1237f;
+            Expr ny = (-px * sin(sa) + py * cos(sa)) * f0 * sqrt(k) - s * 0.0731f;
+            Expr z = ms_noise::fbm(nx, ny, s * 0.01f, octaves, persistence, 6, name) / norm;
+            Expr lognormal = (exp(skew * z - 0.5f * skew * skew) - 1.0f) /
+                             sqrt(max(exp(skew * skew) - 1.0f, 1e-8f));
+            Expr shaped = select(abs(skew) < 0.02f, z, lognormal);
+            Expr zc = ms_noise::fbm(nx * MEASURED_CHROMA_FREQUENCY + 11.0f * cast<float>(ch + 1),
+                                    ny * MEASURED_CHROMA_FREQUENCY, s * 0.01f + 3.0f,
+                                    min(octaves, 3), persistence, 3, name + "_chroma") /
+                      norm;
+            return max(1.0f + contrast * shaped, 0.0f) *
+                   max(1.0f + st(GLARE_STATS_CHROMA) * zc, 0.0f);
+        };
+        // its mean over each arc of MEASURED_SECTORS around each circle about the centre
+        // (MEASURED_RINGS radii, MEASURED_ANGLES points a turn), weighted by the profile there,
+        // divided out (read between the arcs' middles): whatever the noise's lumps, every arc
+        // about the centre (what an element shows: a disc, a ring, a sector of it, at any
+        // image_scale_size) as bright as the profile makes it
+        Expr reach = sqrt(w * w + h * h) * 0.5f / half;
+        Var ring_i("ring_i"), ring_a("ring_a"), sector("sector");
+        Func on_ring("on_ring"), weight("weight"), ring("ring");
+        {
+            Expr rr = (cast<float>(ring_i) + 0.5f) * reach / float(MEASURED_RINGS);
+            Expr angle = (cast<float>(ring_a) + 0.5f) * (2.0f * PI / float(MEASURED_ANGLES));
+            Expr px = rr * cos(angle), py = rr * sin(angle);
+            Expr p = profile_at(px, py, c) + 1e-4f;
+            on_ring(ring_i, ring_a, c) = Tuple(p * detail_at(px, py, c, "ring_noise"), p);
+            const int per = MEASURED_ANGLES / MEASURED_SECTORS;
+            RDom arc(0, per, "arc");
+            Expr at = sector * per + arc;
+            weight(ring_i, sector, c) = Tuple(0.0f, 0.0f);
+            weight(ring_i, sector, c) =
+                Tuple(weight(ring_i, sector, c)[0] + on_ring(ring_i, at, c)[0],
+                      weight(ring_i, sector, c)[1] + on_ring(ring_i, at, c)[1]);
+            ring(ring_i, sector, c) = weight(ring_i, sector, c)[0] / weight(ring_i, sector, c)[1];
+        }
+        Expr rt = clamp(sqrt(qx * qx + qy * qy) / reach * float(MEASURED_RINGS) - 0.5f, 0.0f,
+                        float(MEASURED_RINGS - 1));
+        Expr r0 = clamp(cast<int>(floor(rt)), 0, MEASURED_RINGS - 2);
+        Expr rf = rt - cast<float>(r0);
+        // (the sectors' middles at (j + 0.5) turns / MEASURED_SECTORS, from +x, around)
+        Expr turns = atan2(qy, qx) / (2.0f * PI);
+        Expr st_f = (turns - floor(turns)) * float(MEASURED_SECTORS) - 0.5f;
+        Expr s0f = floor(st_f);
+        Expr sf = st_f - s0f;
+        Expr s0 = cast<int>(s0f), s1 = s0 + 1;
+        s0 = select(s0 < 0, s0 + MEASURED_SECTORS, s0);
+        s1 = select(s1 >= MEASURED_SECTORS, s1 - MEASURED_SECTORS, s1);
+        s0 = clamp(s0, 0, MEASURED_SECTORS - 1);
+        s1 = clamp(s1, 0, MEASURED_SECTORS - 1);
+        auto at_ring = [&](Expr i) {
+            return ring(i, s0, c) * (1.0f - sf) + ring(i, s1, c) * sf;
+        };
+        Expr ring_mean = at_ring(r0) * (1.0f - rf) + at_ring(r0 + 1) * rf;
+        Expr variation = detail_at(qx, qy, c, "pixel_noise") / max(ring_mean, 0.05f);
+        // specks: one at random in some cells of a grid (half of them lit on average at the
+        // density asked), a gaussian of their size, brighter than the profile there
+        Expr density = max(st(GLARE_STATS_SPECKS), 0.0f);
+        Expr cell = clamp(sqrt(0.5f / max(density, 1e-6f)), 4.0f / half, 4.0f);
+        Expr size = clamp(st(GLARE_STATS_SPECK_SIZE), 0.7f / half, cell * 0.3f);
+        Expr gx = qx / cell, gy = qy / cell;
+        Expr gi = cast<int>(floor(gx)), gj = cast<int>(floor(gy));
+        Expr speck = 0.0f;
+        for (int dj = -1; dj <= 1; ++dj)
+            for (int di = -1; di <= 1; ++di) {
+                Expr i = gi + di, j = gj + dj;
+                Expr px = cast<float>(i) + random(i, j, 50), py = cast<float>(j) + random(i, j, 51);
+                Expr dd = ((gx - px) * (gx - px) + (gy - py) * (gy - py)) * cell * cell;
+                Expr lit = random(i, j, 52) < 0.5f;
+                speck += select(lit, (0.4f + 0.6f * random(i, j, 53)) *
+                                         exp(-dd / (2.0f * size * size)), 0.0f);
+            }
+        speck = select(density > 0.0f, speck, 0.0f);
+        // shards (a streak photo's thin sharp pieces): each at a random place and turn drawn
+        // from their statistics, sharp across (a super-gaussian of their sharpness), tapered
+        // along, each channel moved across and along as measured (the colour fringes), in a
+        // soft glow of the light they leave (instead of the profile, which would smear it
+        // along the whole image)
+        auto sh = [&](int i) { return st(GLARE_STATS_SHARDS + i); };
+        Expr shards_n = cast<int>(sh(0));
+        Expr shard = 0.0f;
+        for (int i = 0; i < GLARE_MAX_SHARDS; ++i) {
+            auto u = [&](int k) { return random(i, 977, 60 + k); };
+            auto spread = [&](int k) { return (u(k) * 2.0f - 1.0f) * 1.7320508f; }; // sd 1
+            Expr turn = (sh(GLARE_SHARD_ANGLE) + sh(GLARE_SHARD_ANGLE + 1) * spread(0)) *
+                        (PI / 180.0f);
+            Expr ax = cos(turn), ay = sin(turn);
+            Expr dist = max(sh(GLARE_SHARD_DISTANCE) + sh(GLARE_SHARD_DISTANCE + 1) * spread(1),
+                            0.0f);
+            // where: along its own axis as much as they point at the centre (the sides taking
+            // turns, as the shards of one streak through the image), elsewhere at random
+            Expr first_side = random(0, 977, 59) < 0.5f;
+            Expr side = select(first_side == (i % 2 == 0), 1.0f, -1.0f);
+            Expr elsewhere = u(3) * 2.0f * PI;
+            Expr aligned = u(4) < sh(GLARE_SHARD_ALIGNED);
+            Expr px = select(aligned, side * ax, cos(elsewhere)) * dist;
+            Expr py = select(aligned, side * ay, sin(elsewhere)) * dist;
+            Expr length = SHARD_LENGTH * max(sh(GLARE_SHARD_LENGTH) +
+                                                 sh(GLARE_SHARD_LENGTH + 1) * spread(5),
+                                             sh(GLARE_SHARD_LENGTH) * 0.3f);
+            Expr width = max(SHARD_WIDTH * sh(GLARE_SHARD_WIDTH), 0.5f / half);
+            // its axis pointing away from the centre (as measured)
+            Expr flip = select(ax * px + ay * py < 0.0f, -1.0f, 1.0f);
+            Expr moved_along = flip * length * st_at(GLARE_STATS_SHARDS + GLARE_SHARD_ALONG + c);
+            Expr moved_across = flip * width * st_at(GLARE_STATS_SHARDS + GLARE_SHARD_ACROSS + c);
+            Expr dx = qx - px - ax * moved_along + ay * moved_across;
+            Expr dy = qy - py - ay * moved_along - ax * moved_across;
+            Expr t = (dx * ax + dy * ay) / (0.5f * length);
+            Expr n = (-dx * ay + dy * ax) / (0.5f * width);
+            // (lens shaped: narrowing to points at its ends)
+            Expr sharp = clamp(sh(GLARE_SHARD_SHARPNESS), 1.5f, 4.0f);
+            Expr lens = sqrt(max(1.0f - t * t, 0.0f));
+            Expr nl = n / max(lens, 0.05f);
+            Expr across = exp(-0.6931472f * pow(abs(nl), sharp));
+            Expr glow = exp(-0.6931472f * (nl * nl) / (SHARD_GLOW * SHARD_GLOW));
+            Expr along = select(abs(t) < 1.0f, sqrt(lens), 0.0f);
+            Expr bright = SHARD_BRIGHT * sh(GLARE_SHARD_PEAK) * (0.85f + 0.15f * u(6)) *
+                          st_at(GLARE_STATS_SHARDS + GLARE_SHARD_COLOUR + c);
+            // (the glow as much light as the image has outside its shards: its share of
+            // theirs, over its width's)
+            Expr share = clamp(sh(GLARE_SHARD_SHARE), 0.2f, 1.0f);
+            Expr glow_gain = (1.0f - share) / share / SHARD_GLOW;
+            shard += select(i < shards_n, bright * (across + glow_gain * glow) * along, 0.0f);
+        }
+        Expr measured = select(shards_n > 0, shard,
+                               profile * (variation + MEASURED_SPECK * speck));
+
         Func out("out");
         Expr grey = select(kind == GLARE_TEXTURE_DIRT, dirt, iris);
         out(x, y, c) = select(kind == GLARE_TEXTURE_GLINT,
@@ -483,12 +694,19 @@ class LensFlareTexture : public Generator<LensFlareTexture> {
                               kind == GLARE_TEXTURE_RAMP,
                               select(c == 0, ramp(0), c == 1, ramp(1), ramp(2)),
                               kind == GLARE_TEXTURE_FIELD,
-                              select(c == 0, amount, c == 1, scale, detail) * field_window, grey);
+                              select(c == 0, amount, c == 1, scale, detail) * field_window,
+                              kind == GLARE_TEXTURE_MEASURED, measured, grey);
         texture(x, y, c) = clamp(out(x, y, c), 0.0f, 1.0f);
 
         texture.dim(0).set_stride(3);
         texture.dim(2).set_stride(1).set_bounds(0, 3);
         texture.bound(c, 0, 3).reorder(c, x, y).unroll(c).parallel(y);
+        ring.compute_root()
+            .bound(ring_i, 0, MEASURED_RINGS)
+            .bound(sector, 0, MEASURED_SECTORS)
+            .bound(c, 0, 3);
+        weight.compute_root();
+        on_ring.compute_root();
     }
 };
 
