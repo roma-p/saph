@@ -134,7 +134,7 @@ std::string read_file(const fs::path &path) {
 
 // Renders `text` (a preset) with `e` into an 8-bit RGB PNG at `out`.
 bool render(const MsEffect *e, const std::string &text, const std::vector<float> &source,
-            const fs::path &out, std::string &err) {
+            const fs::path &out, std::string &err, bool flare) {
     Table t{e, std::vector<double>(e->param_count, 0.0), std::vector<std::string>(e->param_count)};
     MsHost host = {get_text, set_text, get_value, set_value, &t, frame_size};
     char message[512] = "";
@@ -149,6 +149,12 @@ bool render(const MsEffect *e, const std::string &text, const std::vector<float>
         values[i] = t.values[i] * (p->type == MS_PARAM_WIDTH ? W : p->type == MS_PARAM_HEIGHT ? H : 1);
         if (p->type == MS_PARAM_STRING)
             texts[i] = t.texts[i].c_str();
+        // (lens flares framed as the reference's preset pictures: the hotspot at 0.274 of the
+        // width, 0.709 of the height from the bottom)
+        if (flare && !std::strcmp(p->name, "hotspot"))
+            values[i] = 0.27375 * W;
+        else if (flare && !std::strcmp(p->name, "hotspot_y"))
+            values[i] = 0.7089 * H;
     }
     int connected[MS_MAX_CLIPS] = {0};
     MsInput inputs[MS_MAX_CLIPS] = {};
@@ -183,7 +189,12 @@ bool render(const MsEffect *e, const std::string &text, const std::vector<float>
         for (int x = 0; x < W; ++x) {
             const float *p = &output[((size_t)(H - 1 - y) * W + x) * 4];
             for (int c = 0; c < 3; ++c) {
-                const float v = p[c] > 0 ? std::pow(std::fmin(p[c], 1.0f), 1.0f / 2.2f) : 0.0f;
+                // (lens flares as the reference's preset pictures show them, nearly linear:
+                // min(1.1 x, 1)^(1 / 1.2), fitted on 40 of its pictures against its HD renders;
+                // darker, more contrasted and saturated than gamma 2.2)
+                const float v = p[c] <= 0 ? 0.0f
+                                : flare   ? std::pow(std::fmin(1.1f * p[c], 1.0f), 1.0f / 1.2f)
+                                          : std::pow(std::fmin(p[c], 1.0f), 1.0f / 2.2f);
                 rgb[((size_t)y * W + x) * 3 + c] = (unsigned char)(v * 255.0f + 0.5f);
             }
         }
@@ -231,7 +242,7 @@ int main(int argc, char **argv) {
             std::string err;
             fs::path png = out / entry.path().filename();
             png.replace_extension(".png");
-            if (render(e, text, flare ? black : photo, png, err))
+            if (render(e, text, flare ? black : photo, png, err, flare))
                 ++done;
             else {
                 ++failed;
