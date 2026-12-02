@@ -17,6 +17,10 @@
 # Needs ~/millsaph_measure/describe/<Effect>.json with both nodes (nuke_measure.py describe).
 import base64, json, os, re, sys
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import texture_stats  # noqa: E402
+
 HOME = os.path.expanduser("~/millsaph_measure")
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 EFFECTS = ["BandPass", "EdgeAwareBlur", "Distort", "EdgeBlur", "RackDefocus", "Glow", "Glint",
@@ -58,17 +62,19 @@ POINTS = {"center", "circle_center", "hotspot", "pivot"}
 
 
 # A style's or lens's images (textures, photographs) are not taken: each element's image becomes
-# one of MillSaph's generated textures (lensflare_style.c), the kind by the image's file name;
-# its seed from that name, so that one image is one texture. A "grad" image (a smooth colour
-# field, mostly shown over the whole frame): a plain field of its mean colour.
-TEXTURES = [("iris", "iris"), ("grad", "field"), ("rainbow", "ramp"), ("element", "ramp"),
-            ("flare", "ramp"), ("stripe", "ramp"), ("ring", "ramp"), ("glint", "glint"),
-            ("ray", "glint"), ("sparkle", "glint")]
+# one of MillSaph's generated textures (lensflare_style.c): "measured" from the image's
+# statistics (texture_stats.py: colours over an elliptical radius, the detail's spectrum,
+# streaks, contrast, colour, specks; no pixel kept), but irises (MillSaph's polygon of blades)
+# and the smooth colour fields ("grad" images, mostly shown over the whole frame: a plain field
+# of their mean colour). Its seed from the image's name, so that one image is one texture.
+TEXTURES = [("iris", "iris"), ("grad", "field")]
 
 
-def texture(image):
+def texture(image, shown=1.0):
+    # (shown: the radius of the disc of the image an element shows, 1 / image_scale_size, at
+    # most 1: the texture as bright as the image there)
     name = os.path.basename(str((image or {}).get("filename", ""))).lower()
-    kind = next((k for word, k in TEXTURES if word in name), "dirt")
+    kind = next((k for word, k in TEXTURES if word in name), "measured")
     seed = sum(ord(c) * (i + 1) for i, c in enumerate(name)) % 997
     out = {"generate": kind, "seed": seed}
     if kind == "field":
@@ -78,9 +84,20 @@ def texture(image):
         shape = field_shape(image)
         if shape:
             out["aspect"], out["edges"] = shape
-    mean = image_mean(image)
+    if kind == "measured":
+        stats = texture_stats.measure(image)
+        if stats is None:
+            out["generate"] = "dirt"
+        else:
+            out.update(stats)
+    shown = round(min(max(shown, 0.05), 1.0), 4)
+    # (shards: drawn at the image's own peak, where they fall: no scaling to a mean, which
+    # would follow where our random draw put them)
+    mean = image_mean(image, radius=shown) if "shards" not in out else None
     if mean:  # the texture as bright as the image it stands for
         out["mean"] = mean
+        if shown < 1.0:
+            out["mean_radius"] = shown
     return out
 
 
@@ -116,10 +133,10 @@ def field_shape(image):
     return round(w / float(h), 4), [fade(cols), fade(rows)]
 
 
-def image_mean(image, per_channel=False):
+def image_mean(image, per_channel=False, radius=1.0):
     # an image's mean where a lens shows it (bytes / 255 over its channels, as the lens reads
-    # them): in the disc inscribed in its centred square (an image fits by its shorter side),
-    # or None
+    # them): in the disc inscribed in its centred square (an image fits by its shorter side;
+    # radius: a part of that disc, about its centre), or None
     try:
         w, h, c = int(image["xdim"]), int(image["ydim"]), int(image.get("elnum", 3))
         data = base64.b64decode(image["pixels"])
@@ -132,7 +149,9 @@ def image_mean(image, per_channel=False):
     sums = [0] * c
     for y in range(side):
         dy = (y + 0.5) / side - 0.5
-        half = (0.25 - dy * dy) ** 0.5 * side  # the disc's chord at that row
+        if dy * dy >= 0.25 * radius * radius:
+            continue
+        half = (0.25 * radius * radius - dy * dy) ** 0.5 * side  # the disc's chord there
         lo, hi = max(int(side / 2 - half + 0.5), 0), min(int(side / 2 + half + 0.5), side)
         if hi <= lo:
             continue
@@ -177,8 +196,11 @@ def own_textures(style):
             image = e.get("image")
             if isinstance(image, dict) and "generate" not in image:
                 k = image.get("save_index")
+                iss = e.get("image_scale_size", 1.0)
+                whole = e.get("type") == "texture" or e.get("image_absolute_size_p", 0)
+                shown = 1.0 / iss if isinstance(iss, (int, float)) and iss > 1 and not whole else 1.0
                 e["image"] = texture(images[k] if isinstance(k, int) and 0 <= k < len(images)
-                                     else image)
+                                     else image, shown)
             walk(e.get("children", []))
 
     walk(style.get("elements", []))
