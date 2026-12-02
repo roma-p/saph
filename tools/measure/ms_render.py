@@ -34,8 +34,13 @@ import jobfile  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(HERE))
 BUILD = os.path.join(ROOT, "build", "mac" if sys.platform == "darwin" else "lin")
 HOST = os.path.join(BUILD, "bin", "test_host")
-PLUGIN = os.path.join(BUILD, "release", "ofx", "MillSaph.ofx.bundle", "Contents",
-                      "MacOS" if sys.platform == "darwin" else "Linux-x86-64", "MillSaph.ofx")
+BUNDLE = os.path.join(BUILD, "release", "ofx", "MillSaph.ofx.bundle")
+if not os.path.exists(HOST):  # build.sh's single build folder (build/)
+    BUILD = os.path.join(ROOT, "build")
+    HOST = os.path.join(BUILD, "test_host")
+    BUNDLE = os.path.join(BUILD, "MillSaph.ofx.bundle")
+PLUGIN = os.path.join(BUNDLE, "Contents", "MacOS" if sys.platform == "darwin" else "Linux-x86-64",
+                      "MillSaph.ofx")
 ID = "com.xiaoluo.millsaph."
 # The reference's inputs that MillSaph's effects order differently (nuke_measure.py's INPUTS):
 # the job's input index -> MillSaph's (None: none).

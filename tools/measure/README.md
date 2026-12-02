@@ -15,7 +15,8 @@ This folder has the tools; `HANDOFF.md` has the working rules of the project.
 | `nuke_measure.py` | In Nuke. `describe`: every knob of an effect's nodes (default, range, choices, tooltip). `jobs`: renders a list of cases with the reference node and MillSaph's. Node classes of each effect: its `EFFECTS` table. |
 | `reference_presets.py` | The reference's presets, read from its preset files (names, tags, settings), one JSON per effect in `~/millsaph_measure/presets/`, for MillSaph's equivalent presets. |
 | `nuke_presets.py` | In Nuke. A few of the reference's presets as Nuke shows them once loaded by hand (its Load Preset): `create` one node per preset of a list, `dump` their knobs, to check how the preset files' settings become knobs (units, renamed settings). |
-| `convert_presets.py` | MillSaph's presets (`presets/<effect>/`) from `reference_presets.py`'s: settings renamed, widths / 8 (and the other factors measured with `nuke_presets.py`), choices by name, styles' and lenses' images replaced by MillSaph's generated textures. Reports the settings MillSaph does not have yet. |
+| `convert_presets.py` | MillSaph's presets (`presets/<effect>/`) from `reference_presets.py`'s: settings renamed, widths / 8 (and the other factors measured with `nuke_presets.py`), choices by name, styles' and lenses' images replaced by MillSaph's generated textures (most "measured" from the image's statistics, `texture_stats.py`). Reports the settings MillSaph does not have yet. |
+| `texture_stats.py` | The statistics of a lens's image that MillSaph's "measured" texture is generated from (numbers only, no pixel kept): each channel's centre and mean over an elliptical radius, the detail's contrast, spectrum (half-power frequency, slope), streaks, quartile skew, colour noise, specks; a streak photo's shards (count, place, angle, length, width, sharpness, colour fringes across and along, colour). |
 | `preset_jobs.py` | Jobs rendering every preset with the reference (its own styles and lenses) and with MillSaph (its presets) on MillSaph's test picture, to compare them (`nuke_measure.py jobs`, `ms_render.py`, `scores.py`). |
 | `probes.py` | Writes the probe images (impulse, step, ramps, levels, colours, noise, alpha, checker) as EXR. |
 | `compare.py` | Compares two EXR files or folders: largest and mean difference, where. |
@@ -24,6 +25,8 @@ This folder has the tools; `HANDOFF.md` has the working rules of the project.
 | `ms_render.py` | MillSaph's renders of a jobs file without Nuke (`build/<mac|lin>/bin/test_host`, `build/<mac|lin>/release/`'s plugin: nothing to install), the same pixels as `nuke_measure.py`'s; as a module, `render()` and `sweep()` to fit a setting by rendering over a range of it. |
 | `scores.py` | How close a batch is, job by job: p99.9 of the difference / the reference's peak, L1, energy; the worst first, a summary; `--save`, `--diff` to see what a change did. |
 | `sheet.py` | Contact sheets (PNG): reference beside MillSaph, sequences frame by frame. |
+| `look.py` | How a render looks to an artist: the viewer's sRGB, the unlicensed reference's cross (mask, filled for display), whole-preset display scores, an element's look statistics and their criteria (`texture_verdict`), the angles of a rays element's lines (`line_angles`). |
+| `lf_hd.py` | Lens Flare in HD as the preset browser frames it: `jobs` (any batch re-framed at 1920 x 1080, plus the cross alone), `rank` (display-space scores, worst first), `sheet` (reference with its cross filled beside MillSaph, sRGB). |
 | `bitexact.sh` | Whether a change renders exactly as before: `build/` against a commit built in a worktree, every case of `tools/test_cases.txt` on the CPU and the GPU, byte for byte. |
 
 Everything goes through `~/millsaph_measure/` (in the home folder: Nuke's interface may not
@@ -106,3 +109,34 @@ hide the new one).
    MillSaph's node and compare: `compare.py renders/<batch>/reference renders/<batch>/millsaph`.
    Keep each effect's validation batch: it is the regression test of later speed work.
 6. **Speed**: `tools/perf/` (bench cases, sweep, Nuke timings against the reference node).
+
+## Judging a look (Lens Flare first)
+
+Scores in linear light, normalised by the peak, at 480 x 270, passed presets that artists
+rejected: the bright core weighs everything, a tilted streak or a wrong texture nothing. Now:
+
+- **HD, framed as used**: 1920 x 1080, hotspot where the preset browser's pictures put it
+  (`lf_hd.py jobs`), on black (and on a real plate for the final pass).
+- **The viewer's sRGB, clipped**: every score on what the artist sees (`look.srgb`).
+- **The look criteria of an element** (rendered alone, reference against MillSaph;
+  `look.texture_verdict`): statistics only, never the reference's pixels kept.
+
+  | Criterion | Catches | Threshold |
+  |---|---|---|
+  | mean colour (linear) | tint, punch | within 5 % per channel |
+  | display luma percentiles 10 / 50 / 90 | contrast, crushed or burnt | within 0.04 |
+  | power spectrum (slope; frequency of half the power) | blur too soft or too sharp | slope within 20 %, frequency x 0.8 .. 1.25 |
+  | isolated bright points | "bokeh specks" where there are none | count x 0.5 .. 2 |
+  | orientation (structure tensor) | streaks, stretched caustics | anisotropy within 0.1, angle within 10 deg |
+  | radial profile from the element's centre | overall shape (ring, disc, ramp) | correlation >= 0.9 |
+
+- **Rays**: each line's angle within 1 deg, its length within 5 % (`look.line_angles`).
+- **Looked at, always**: a preset is "good" only once its HD sheet has been looked at by
+  someone judging as a compositor would (`lf_hd.py sheet`); the numbers rank, they do not decide.
+
+The reference without its licence: headless Nuke gives no image at all (black, a cross, text);
+Nuke's interface renders the real image with an opaque cross over fixed pixels of the format.
+`lf_hd.py jobs` adds a `_cross` job (brightness 1e-6: the cross alone); `rank` leaves its
+pixels out, `sheet` fills them from their neighbours. It also renders only a 1920 x 1080
+window at the centre of the format (black outside, whatever box is requested): above HD,
+compare inside that window only.
