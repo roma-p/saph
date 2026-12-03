@@ -26,7 +26,8 @@ This folder has the tools; `HANDOFF.md` has the working rules of the project.
 | `scores.py` | How close a batch is, job by job: p99.9 of the difference / the reference's peak, L1, energy; the worst first, a summary; `--save`, `--diff` to see what a change did. |
 | `sheet.py` | Contact sheets (PNG): reference beside MillSaph, sequences frame by frame. |
 | `look.py` | How a render looks to an artist: the viewer's sRGB, the unlicensed reference's cross (mask, filled for display), whole-preset display scores, an element's look statistics and their criteria (`texture_verdict`), the angles of a rays element's lines (`line_angles`). |
-| `lf_hd.py` | Lens Flare in HD as the preset browser frames it: `jobs` (any batch re-framed at 1920 x 1080, plus the cross alone), `rank` (display-space scores, worst first), `sheet` (reference with its cross filled beside MillSaph, sRGB). |
+| `lf_hd.py` | Lens Flare in HD as the preset browser frames it: `jobs` (any batch re-framed at 1920 x 1080, plus the cross alone), `rank` (display-space scores, worst first), `sheet` (reference with its cross filled, MillSaph, their difference x4: red where the reference is brighter, cyan where MillSaph is), `flip` (A/B GIFs: stills alternate, sequences side by side). |
+| `lf_compare_nk.py` | A Nuke script comparing Lens Flare presets by eye: per preset the reference's node, MillSaph's and their Merge difference, on black or a plate, same hotspot and pivot (wipe / flip in the viewer). |
 | `bitexact.sh` | Whether a change renders exactly as before: `build/` against a commit built in a worktree, every case of `tools/test_cases.txt` on the CPU and the GPU, byte for byte. |
 
 Everything goes through `~/millsaph_measure/` (in the home folder: Nuke's interface may not

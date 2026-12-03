@@ -11,8 +11,11 @@
 #   python3 tools/measure/lf_hd.py rank <batch> [job ...]
 #       display-space scores (look.preset_scores), worst first -> renders/<batch>/rank.json
 #   python3 tools/measure/lf_hd.py sheet <batch> <out.png> [job ...] [--width 480]
-#       reference (cross filled) | MillSaph, sRGB, clipped, downscaled; jobs in rank order
-#       when none named (several sheets of 6: out_00.png, ...)
+#       reference (cross filled) | MillSaph | their difference x4 (red: the reference brighter,
+#       cyan: MillSaph), sRGB, clipped, downscaled; jobs in rank order when none named (several
+#       sheets of 6: out_00.png, ...)
+#   python3 tools/measure/lf_hd.py flip <batch> <out folder> [job ...] [--width 960]
+#       A/B GIFs: a still alternates reference / MillSaph, a sequence plays them side by side
 #
 # The reference renders in Nuke's interface only (headless without a licence: no image at all):
 # on a private display, through ~/millsaph_measure/drive*/run.sh with
@@ -111,7 +114,24 @@ def _small(a, w):
         (w, h), Image.BOX)) for c in range(3)], -1)
 
 
-def sheet(batch, out, names=None, width=480, per=6):
+def diff_map(a, b, gain=4.0):
+    """Display-space difference of two sRGB images as colours: red where the reference (a) is
+    brighter, cyan where MillSaph (b) is, x gain; black where they agree."""
+    d = (a - b) @ look.LUMA * gain
+    c = np.abs(a - b).max(-1) * gain  # (colour differences at equal brightness: grey)
+    return np.clip(np.stack([np.maximum(d, 0) + 0.35 * c, np.maximum(-d, 0) + 0.35 * c,
+                             np.maximum(-d, 0) + 0.35 * c], -1), 0, 1)
+
+
+def _pair(root, mask, name, width):
+    a = exr.read(os.path.join(root, "reference", name + ".exr"))[..., :3]
+    if mask is not None:
+        a = look.fill(a, mask)
+    b = exr.read(os.path.join(root, "millsaph", name + ".exr"))[..., :3]
+    return look.srgb(_small(a, width)), look.srgb(_small(b, width))
+
+
+def sheet(batch, out, names=None, width=480, per=6, gain=4.0):
     from PIL import Image, ImageDraw
     root, mask = _batch(batch)
     names = _names(root, names)
@@ -119,18 +139,52 @@ def sheet(batch, out, names=None, width=480, per=6):
     for p, page in enumerate(pages):
         rows = []
         for n in page:
-            a = exr.read(os.path.join(root, "reference", n + ".exr"))[..., :3]
-            if mask is not None:
-                a = look.fill(a, mask)
-            b = exr.read(os.path.join(root, "millsaph", n + ".exr"))[..., :3]
-            a, b = look.srgb(_small(a, width)), look.srgb(_small(b, width))
-            row = np.concatenate([a, np.ones((a.shape[0], 4, 3)), b], 1)
+            a, b = _pair(root, mask, n, width)
+            gap = np.ones((a.shape[0], 4, 3))
+            row = np.concatenate([a, gap, b, gap, diff_map(a, b, gain)], 1)
             im = Image.fromarray((row * 255 + 0.5).astype(np.uint8))
             ImageDraw.Draw(im).text((4, 4), n, fill=(255, 255, 0))
+            ImageDraw.Draw(im).text((2 * width + 12, 4), "difference x%g (red: reference brighter, "
+                                    "cyan: MillSaph)" % gain, fill=(255, 255, 0))
             rows += [np.asarray(im), np.full((4, row.shape[1], 3), 255, np.uint8)]
         path = out if len(pages) == 1 else "%s_%02d%s" % (os.path.splitext(out)[0], p,
                                                           os.path.splitext(out)[1])
         Image.fromarray(np.concatenate(rows, 0)).save(path)
+        print(path)
+
+
+def flip(batch, out_dir, names=None, width=960):
+    """A/B GIFs, one per job: a still alternates reference / MillSaph (0.7 s each); a sequence
+    (<job>.####.exr) plays them side by side, frame by frame."""
+    import glob
+    import re
+    from PIL import Image, ImageDraw
+    root, mask = _batch(batch)
+    os.makedirs(out_dir, exist_ok=True)
+    seqs = sorted({re.sub(r"\.\d{4}$", "", os.path.basename(f)[:-4])
+                   for f in glob.glob(os.path.join(root, "millsaph", "*.exr"))})
+    for n in names or seqs:
+        frames = sorted(glob.glob(os.path.join(root, "millsaph", n + ".[0-9][0-9][0-9][0-9].exr")))
+        images = []
+        if frames:  # a sequence: side by side
+            for f in frames:
+                k = f[-8:-4]
+                a, b = _pair(root, mask, "%s.%s" % (n, k), width // 2)
+                im = Image.fromarray((np.concatenate([a, np.ones((a.shape[0], 4, 3)), b], 1)
+                                      * 255 + 0.5).astype(np.uint8))
+                ImageDraw.Draw(im).text((4, 4), "reference   " + k, fill=(255, 255, 0))
+                ImageDraw.Draw(im).text((width // 2 + 8, 4), "MillSaph", fill=(255, 255, 0))
+                images.append(im)
+            duration = 80
+        else:  # a still: A / B
+            a, b = _pair(root, mask, n, width)
+            for img, label in ((a, "reference"), (b, "MillSaph")):
+                im = Image.fromarray((img * 255 + 0.5).astype(np.uint8))
+                ImageDraw.Draw(im).text((4, 4), "%s  %s" % (n, label), fill=(255, 255, 0))
+                images.append(im)
+            duration = 700
+        path = os.path.join(out_dir, n + ".gif")
+        images[0].save(path, save_all=True, append_images=images[1:], duration=duration, loop=0)
         print(path)
 
 
@@ -149,3 +203,10 @@ if __name__ == "__main__":
             width = int(a[i + 1])
             del a[i:i + 2]
         sheet(a[1], a[2], a[3:] or None, width)
+    elif a[0] == "flip":
+        width = 960
+        if "--width" in a:
+            i = a.index("--width")
+            width = int(a[i + 1])
+            del a[i:i + 2]
+        flip(a[1], a[2], a[3:] or None, width)
