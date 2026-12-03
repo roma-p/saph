@@ -69,6 +69,10 @@ static void add_sector(const GlareBuilder *b, int e, float *row, double R) {
     const int n_sides = (int)get(b, e, "n_sides", 0.0);
     const int sides = n_sides < 3 ? 0 : n_sides < GLARE_MAX_SIDES ? n_sides : GLARE_MAX_SIDES;
     row[GLARE_SIDES] = (float)sides;
+    // (Lens Flare: the polygon's first vertex towards -x whatever start_angle, which turns
+    // the sector and the gradient alone; measured on triangles and pentagons at start_angle 0
+    // and 65.75, rotate 0 and 30, polygon_offset90_p 0 and 1)
+    row[GLARE_POLY_START] = g->lens ? (float)PI : row[GLARE_START];
     // the vertices: on the circle, the first at the start angle; random_side_lengths r:
     // each side's angle (1 - r) x its share + r x a random share (MillSaph's random by
     // rand_seed, 0.05 + u each; the reference's: the vertices on the circle, the first one
@@ -96,6 +100,15 @@ static void add_sector(const GlareBuilder *b, int e, float *row, double R) {
     // edges' antialiasing, 0.6 px)
     const double blur = get(b, e, "blur_gradient", 0.0) * R / 2.8;
     row[GLARE_SIGMA] = (float)(blur > 0 ? sqrt(blur * blur + 0.36) : 0.0);
+    // (Lens Flare's fancy spots: that gaussian cut at +-2.26 sigma, and 0.38 of the profile's
+    // mirror blurred in across the centre (stops_profile): a disc, a plateau and ramp, a ramp
+    // from the centre, blur_gradient 0.5 to 4, within 0.9 % of the centre's value (gaussian,
+    // not cut, no mirror: 3 to 14 % too bright at the centre at 2 to 4, its tail too long).
+    // Not on polar flares nor on the lens's shadow (a fancy spot too): not measured there, and
+    // Mir-1's shadowed thin rings 0.0003 -> 0.0007 with the shadow's edge cut)
+    const int fancy = g->lens && !b->as_shadow && is_type(b, e, "fancy_spot");
+    row[GLARE_BLUR_CUT] = fancy ? 2.26f : 0.0f;
+    row[GLARE_MIRROR] = fancy ? 0.38f : 0.0f;
 }
 
 // A polar flare's waves (angular, of the radius).
@@ -117,6 +130,14 @@ static void add_waves(const GlareBuilder *b, int e, float *row) {
         (float)(g->lens ? (get(b, e, "mult_brightness_p", 0.0) != 0.0 ? 2 : 1) : 0);
     row[GLARE_WAVE_SOFT] = (float)get(b, e, "wave_softness", 1.0);
     row[GLARE_WAVE_PHASE] = (float)(g->lens ? get(b, e, "wave_phase", 0.0) : 0.0);
+    // (Lens Flare: blur_theta_map averages the waves too, with the noise: the angular map,
+    // then the brightness; Reflective's chroma ring at blur_theta_map 0 to 1, with and without
+    // noise_brightness, either mult_brightness_p)
+    const double blur = fmin(fmax(get(b, e, "blur_theta_map", 0.0), 0.0), 1.0);
+    if (g->lens && row[GLARE_WAVE] != 0.0f && blur > 0.0) {
+        row[GLARE_WAVE_BLUR] = 1.0f;
+        row[GLARE_NB_BLUR] = (float)blur;
+    }
     row[GLARE_RW_MIN] = (float)get(b, e, "r_wave_min", 1.0);
     row[GLARE_RW_MAX] = (float)get(b, e, "r_wave_max", 1.0);
     row[GLARE_RW_FREQ] = (float)get(b, e, "r_wave_freq", 1.0);
@@ -165,25 +186,19 @@ static void add_stops(GlareBuilder *b, int e, float *row, double size, double st
         row[GLARE_CRISP] = 2.0f;
     row[GLARE_STOP_COUNT] = (float)stops;
     // fade_gradient f: on a lens's polar flare, each stop's colour x (1 - f t) (f > 0) or x (1 +
-    // f (1 - t)) (f < 0). Unblurred: t the stop's place from the first to the last (a ramp, the
-    // same over 6 stops even or not, and 10). Blurred: its place between its neighbours,
-    // (q_k - q_k-1) / (q_k+1 - q_k-1), 0 for the first; q_k = r_k + (k - 1) blur_gradient
-    // (k >= 1, q_0 = r_0) and past the last stop q_n = r_n-1 + (n - 1) blur_gradient (within
-    // ~0.03 of t at blur 0.1 / 0.3, ~0.1 at 1). On the other elements, the profile's fade
-    // (GLARE_FADE).
+    // f (1 - t)) (f < 0), t the stop's place on a ramp over the radius from the first stop less
+    // blur_gradient (at least 0) to the last one plus it, then blurred with the profile (rings
+    // of 3 stops from 0, 3 uneven, 6, 20 and 57 stops from 0.2 and 0.5, blur_gradient 0 to 1.5,
+    // fade_gradient -0.62 to 0.58: the same whatever the stops; of the laws tried, the best or
+    // within 0.005 of it (mean relative difference) in all 16 cases). On the other elements,
+    // the profile's fade (GLARE_FADE).
     const double fade = get(b, e, "fade_gradient", 0.0);
     const double fade_blur = fmax(get(b, e, "blur_gradient", 0.0), 0.0);
     const int stop_fade = polar && g->lens && stops > 1;
+    const double ramp_from = fmax(radii[0] - fade_blur, 0.0);
+    const double ramp = radii[stops - 1] + fade_blur - ramp_from;
     for (int k = 0; k < stops; ++k) {
-        const double q = radii[k] + (k > 0 ? (k - 1) * fade_blur : 0.0);
-        const double prev = k > 0 ? radii[k - 1] + (k > 1 ? (k - 2) * fade_blur : 0.0) : q;
-        const double next = k < stops - 1 ? radii[k + 1] + k * fade_blur
-                                          : radii[stops - 1] + (stops - 1) * fade_blur;
-        double t = k == 0 ? 0.0 : next - prev > 0.0 ? (q - prev) / (next - prev) : 1.0;
-        if (fade_blur == 0.0) // unblurred: the stop's place along all of them
-            t = radii[stops - 1] - radii[0] > 0.0
-                    ? (radii[k] - radii[0]) / (radii[stops - 1] - radii[0])
-                    : 1.0;
+        const double t = ramp > 0.0 ? (radii[k] - ramp_from) / ramp : 1.0;
         const double scale = !stop_fade   ? 1.0
                              : fade > 0.0 ? 1.0 - fade * t
                                           : 1.0 + fade * (1.0 - t);
@@ -270,7 +285,7 @@ void ms_style_add_element(GlareBuilder *b, int e) {
     row[GLARE_REL_X] = (float)(g->lens ? rel_w : 0.0);
     row[GLARE_REL_Y] = (float)(g->lens ? rel_h : 0.0);
     if (g->lens && !b->as_shadow && S > 0)
-        ms_lens_texture_noise(b, e, row, 2.0 * S * size);
+        ms_lens_texture_noise(b, e, row, 2.0 * S * size * stretch);
     if (is_type(b, e, "rays"))
         add_rays(b, e, row, size, bright, lens_gain);
     else

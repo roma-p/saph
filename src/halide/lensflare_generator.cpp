@@ -52,6 +52,10 @@ const float SHARD_GLOW = 3.0f;
 // (their light for the image's, as the elements show them: fitted on the streak photos'
 // elements alone, mean colour 0.7 of the reference's at 1)
 const float SHARD_BRIGHT = 1.35f;
+// (a listed shard's width and light for those: fitted on the streak photos' elements alone,
+// the shards where the images have them, energy 1.01 of the reference's)
+const float LISTED_WIDTH = 0.85f;
+const float LISTED_BRIGHT = 0.72f;
 // The circles about the centre its detail is evened over, the points on each, and the arcs
 // of each evened apart.
 const int MEASURED_RINGS = 64;
@@ -642,18 +646,26 @@ class LensFlareTexture : public Generator<LensFlareTexture> {
                                          exp(-dd / (2.0f * size * size)), 0.0f);
             }
         speck = select(density > 0.0f, speck, 0.0f);
-        // shards (a streak photo's thin sharp pieces): each at a random place and turn drawn
-        // from their statistics, sharp across (a super-gaussian of their sharpness), tapered
+        // shards (a streak photo's thin sharp pieces): each where the image has it (its place,
+        // turn, length, width and peak, when listed; otherwise at a random place and turn drawn
+        // from their statistics), sharp across (a super-gaussian of their sharpness), tapered
         // along, each channel moved across and along as measured (the colour fringes), in a
         // soft glow of the light they leave (instead of the profile, which would smear it
         // along the whole image)
         auto sh = [&](int i) { return st(GLARE_STATS_SHARDS + i); };
         Expr shards_n = cast<int>(sh(0));
+        Expr listed_n = cast<int>(st(GLARE_STATS_LISTED));
         Expr shard = 0.0f;
         for (int i = 0; i < GLARE_MAX_SHARDS; ++i) {
             auto u = [&](int k) { return random(i, 977, 60 + k); };
             auto spread = [&](int k) { return (u(k) * 2.0f - 1.0f) * 1.7320508f; }; // sd 1
-            Expr turn = (sh(GLARE_SHARD_ANGLE) + sh(GLARE_SHARD_ANGLE + 1) * spread(0)) *
+            // (a listed shard: where the image has it)
+            auto li = [&](int k) {
+                return st(GLARE_STATS_SHARD_LIST + i * GLARE_LISTED_FIELDS + k);
+            };
+            Expr listed = i < listed_n;
+            Expr turn = select(listed, li(GLARE_LISTED_ANGLE),
+                               sh(GLARE_SHARD_ANGLE) + sh(GLARE_SHARD_ANGLE + 1) * spread(0)) *
                         (PI / 180.0f);
             Expr ax = cos(turn), ay = sin(turn);
             Expr dist = max(sh(GLARE_SHARD_DISTANCE) + sh(GLARE_SHARD_DISTANCE + 1) * spread(1),
@@ -664,12 +676,18 @@ class LensFlareTexture : public Generator<LensFlareTexture> {
             Expr side = select(first_side == (i % 2 == 0), 1.0f, -1.0f);
             Expr elsewhere = u(3) * 2.0f * PI;
             Expr aligned = u(4) < sh(GLARE_SHARD_ALIGNED);
-            Expr px = select(aligned, side * ax, cos(elsewhere)) * dist;
-            Expr py = select(aligned, side * ay, sin(elsewhere)) * dist;
-            Expr length = SHARD_LENGTH * max(sh(GLARE_SHARD_LENGTH) +
-                                                 sh(GLARE_SHARD_LENGTH + 1) * spread(5),
-                                             sh(GLARE_SHARD_LENGTH) * 0.3f);
-            Expr width = max(SHARD_WIDTH * sh(GLARE_SHARD_WIDTH), 0.5f / half);
+            Expr px = select(listed, li(GLARE_LISTED_X),
+                             select(aligned, side * ax, cos(elsewhere)) * dist);
+            Expr py = select(listed, li(GLARE_LISTED_Y),
+                             select(aligned, side * ay, sin(elsewhere)) * dist);
+            Expr length =
+                SHARD_LENGTH * select(listed, li(GLARE_LISTED_LENGTH),
+                                      max(sh(GLARE_SHARD_LENGTH) +
+                                              sh(GLARE_SHARD_LENGTH + 1) * spread(5),
+                                          sh(GLARE_SHARD_LENGTH) * 0.3f));
+            Expr width = max(SHARD_WIDTH * select(listed, LISTED_WIDTH * li(GLARE_LISTED_WIDTH),
+                                                  sh(GLARE_SHARD_WIDTH)),
+                             0.5f / half);
             // its axis pointing away from the centre (as measured)
             Expr flip = select(ax * px + ay * py < 0.0f, -1.0f, 1.0f);
             Expr moved_along = flip * length * st_at(GLARE_STATS_SHARDS + GLARE_SHARD_ALONG + c);
@@ -685,13 +703,16 @@ class LensFlareTexture : public Generator<LensFlareTexture> {
             Expr across = exp(-0.6931472f * pow(abs(nl), sharp));
             Expr glow = exp(-0.6931472f * (nl * nl) / (SHARD_GLOW * SHARD_GLOW));
             Expr along = select(abs(t) < 1.0f, sqrt(lens), 0.0f);
-            Expr bright = SHARD_BRIGHT * sh(GLARE_SHARD_PEAK) * (0.85f + 0.15f * u(6)) *
+            Expr bright = SHARD_BRIGHT *
+                          select(listed, LISTED_BRIGHT * li(GLARE_LISTED_PEAK),
+                                 sh(GLARE_SHARD_PEAK) * (0.85f + 0.15f * u(6))) *
                           st_at(GLARE_STATS_SHARDS + GLARE_SHARD_COLOUR + c);
             // (the glow as much light as the image has outside its shards: its share of
             // theirs, over its width's)
             Expr share = clamp(sh(GLARE_SHARD_SHARE), 0.2f, 1.0f);
             Expr glow_gain = (1.0f - share) / share / SHARD_GLOW;
-            shard += select(i < shards_n, bright * (across + glow_gain * glow) * along, 0.0f);
+            shard += select(listed || (listed_n == 0 && i < shards_n),
+                            bright * (across + glow_gain * glow) * along, 0.0f);
         }
         Expr measured = select(shards_n > 0, shard,
                                profile * (variation + MEASURED_SPECK * speck));

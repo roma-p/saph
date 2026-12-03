@@ -70,7 +70,8 @@ void ms_style_add_element(GlareBuilder *b, int e);
 // its stretch and the stretch's inverse gain, and its brightness factors there;
 void ms_lens_place(const GlareBuilder *b, int e, float *row, double *size_k, double stretch_add[2],
                    double gain[3]);
-// its noise_amp texture (`radius`: its radius in pixels);
+// its noise_amp texture (`radius`: its radius in pixels, / sqrt(stretch); its row's rel_width
+// and rel_height set);
 void ms_lens_texture_noise(const GlareBuilder *b, int e, float *row, double radius);
 // a rays element's streaks;
 void ms_lens_streaks(const GlareBuilder *b, int e, float *row);

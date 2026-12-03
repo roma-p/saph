@@ -732,22 +732,28 @@ static int same_polar(const float *a, const float *b) {
 
 static int same_noises(const float *a, const float *b) {
     const size_t streaks = (GLARE_STREAK_SEED + 1 - GLARE_STREAK_AMP) * sizeof(float);
+    const size_t waves = (GLARE_WAVE_WIDTH + 1 - GLARE_WAVE) * sizeof(float);
     return same_polar(a, b) && a[GLARE_NOISE_REPEATS] == b[GLARE_NOISE_REPEATS] &&
-           !memcmp(a + GLARE_STREAK_AMP, b + GLARE_STREAK_AMP, streaks);
+           !memcmp(a + GLARE_STREAK_AMP, b + GLARE_STREAK_AMP, streaks) &&
+           (a[GLARE_WAVE_BLUR] == 0 || (!memcmp(a + GLARE_WAVE, b + GLARE_WAVE, waves) &&
+                                        a[GLARE_WAVE_NOISE] == b[GLARE_WAVE_NOISE]));
 }
 
 // (a polar flare's noises across each of its sector's repeats; an element with the same noises
-// as the noisy element before it: across that one's repeats)
+// as the noisy element before it: across that one's repeats, but with its waves in them
+// (GLARE_WAVE_BLUR): its own)
 static void share_noises(float (*rows)[GLARE_FIELDS], int count,
                          float (*noise_rows)[GLARE_FIELDS]) {
     int noises = 0;
     const float *before = NULL;
     for (int e = 0; e < count; ++e) {
         float *row = rows[e];
-        if (!(row[GLARE_RN_OCTAVES] > 0 || row[GLARE_NB] != 0 || row[GLARE_STREAK_AMP] != 0))
+        if (!(row[GLARE_RN_OCTAVES] > 0 || row[GLARE_NB] != 0 || row[GLARE_STREAK_AMP] != 0 ||
+              row[GLARE_WAVE_BLUR] != 0))
             continue;
-        row[GLARE_NOISE_REPEATS] =
-            before && same_polar(before, row) ? before[GLARE_NOISE_REPEATS] : row[GLARE_REPEATS];
+        row[GLARE_NOISE_REPEATS] = before && same_polar(before, row) && row[GLARE_WAVE_BLUR] == 0
+                                       ? before[GLARE_NOISE_REPEATS]
+                                       : row[GLARE_REPEATS];
         before = row;
         int k = 0;
         while (k < noises && !same_noises(noise_rows[k], row))
@@ -801,7 +807,8 @@ static int sort_rows(float (*rows)[GLARE_FIELDS], int count, int sizes[GLARE_DRA
             const int drawn = rows[e][GLARE_R] > 0 && rows[e][GLARE_HIDDEN] == 0;
             const int special = rows[e][GLARE_RN_OCTAVES] > 0 || rows[e][GLARE_NB] != 0 ||
                                 rows[e][GLARE_TEX] != 0 || rows[e][GLARE_TN_AMP] != 0 ||
-                                rows[e][GLARE_STREAK_AMP] != 0 || rows[e][GLARE_IRREGULAR] != 0;
+                                rows[e][GLARE_STREAK_AMP] != 0 || rows[e][GLARE_IRREGULAR] != 0 ||
+                                rows[e][GLARE_WAVE_BLUR] != 0;
             const int kind = !drawn ? GLARE_DRAW_LISTS
                                     : (special ? GLARE_DRAW_SPECIAL : GLARE_DRAW_PLAIN) +
                                           (rows[e][GLARE_SHADOW_ROW] > 0);

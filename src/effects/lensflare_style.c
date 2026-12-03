@@ -108,23 +108,26 @@ void ms_lens_place(const GlareBuilder *b, int e, float *row, double *size_k, dou
     const double by_width = by_dist(b, e, swd, d, "width_scale_inverted", "min_width_scale");
     *size_k = by_width * shrink * (at_hotspot ? 1.0 : g->other_width) * triggers_width;
     row[GLARE_TURNED_FRAME] = 1.0f;
-    // stretch_distort d: d |log2 stretch|^1.46 (none without a stretch; ms_glare::element_value),
-    // at most 1 (the reference's saturates: d 0.183 and 0.5 the same at stretch 8 and 16; the
-    // cap fitted at 2-16, 0.6 to 1.5)
-    // A polar flare: its radius on the screen x 1 - b (1 - 1 / sqrt 2) - b / sqrt 2 cos(a), b =
-    // d (max(stretch, 1 / stretch) - 1) at most 1, a the angle from its x without the stretch
-    // (from its -y with polygon_offset90_p): rings at stretches 0.5 to 3, d 0.4 to 4.3, both
-    // ways, within 1 % of the radius
+    // stretch_distort d, a spot's: d |log2 stretch|^1.46 (none without a stretch;
+    // ms_glare::element_value), at most 1 (the reference's saturates: d 0.183 and 0.5 the same at
+    // stretch 8 and 16, d 0.2 and 0.5 at 4; the cap fitted at 2-16, 0.6 to 1.5; still 0.013 to
+    // 0.025 off at stretches 2, 4 in HD, the reference's shape a D, flat on one side)
+    // A polar flare's and a fancy spot's: the radius on the screen x 1 - b (1 - 1 / sqrt 2) -
+    // b / sqrt 2 cos(a), b = d (max(stretch, 1 / stretch) - 1) at most 1, a the angle from its x
+    // without the stretch (from its -y with polygon_offset90_p): rings at stretches 0.5 to 3, d
+    // 0.4 to 4.3, both ways, within 1 % of the radius; a fancy spot's disc at stretches 2, 4,
+    // 16.4 x d 0.05 to 0.5, the cardioid's pinch at b 1 included: exact (with the spot's law,
+    // the shape folded over past b 0.75: Hawk C 50mm's big top spot cut by a straight edge)
     const double stretch = fmax(get(b, e, "stretch", 1.0), 1e-6), l2 = fabs(log2(stretch));
+    const int spot = is_type(b, e, "spot");
     const double strength = fmin(get(b, e, "stretch_distort", 0.0) * pow(l2, 1.46), 1.0);
-    const int polar = is_type(b, e, "polar_flare");
-    row[GLARE_DISTORT] = polar ? 0.0f : (float)strength;
+    row[GLARE_DISTORT] = spot ? (float)strength : 0.0f;
     // (the stretch with offset_stretch_by_dist's: Faded Hoop of Canon Sumire 85mm at 3 distances)
     const double grown = fmax(1.0 / (1.0 / (stretch + stretch_add[0]) + stretch_add[1]), 1e-6);
     row[GLARE_LIMACON] =
-        polar
-            ? (float)fmin(get(b, e, "stretch_distort", 0.0) * (fmax(grown, 1.0 / grown) - 1.0), 1.0)
-            : 0.0f;
+        spot ? 0.0f
+             : (float)fmin(get(b, e, "stretch_distort", 0.0) * (fmax(grown, 1.0 / grown) - 1.0),
+                           1.0);
     row[GLARE_LIM_AXIS] = (float)(get(b, e, "polygon_offset90_p", 0.0) != 0.0);
     row[GLARE_ATMOSPHERE] = (float)(get(b, e, "ignore_atmosphere", 0.0) == 0.0);
     for (int k = 0; k < 3; ++k)
@@ -136,7 +139,9 @@ void ms_lens_place(const GlareBuilder *b, int e, float *row, double *size_k, dou
 
 // noise_amp: the element x max(1 + 0.714 amp n, 0), n MillSaph's fbm (of gradient noise, sd
 // 0.28 an octave: the reference's sd 0.2 x amp at octaves_scale 0.2) across the element,
-// simplex_noise_freq x TEXTURE_SCALE cells a radius (x freq_rel_x, freq_rel_y on the screen),
+// simplex_noise_freq x TEXTURE_SCALE cells a radius (x freq_rel_x / rel_width, freq_rel_y /
+// rel_height along the screen's x, y, whatever the rotation; the radius / sqrt(stretch) on
+// both: half-correlation lengths at rel_width or rel_height 3, stretch 4 and 0.25),
 // octaves_scale x the amplitude an octave; changing as the element moves x
 // noise_vary_by_position (the reference's: half decorrelated at about 25 px of travel at 1 for
 // a radius of 44 px).
@@ -148,8 +153,8 @@ void ms_lens_texture_noise(const GlareBuilder *b, int e, float *row, double radi
     const double k = get(b, e, "simplex_noise_freq", 4.0) * TEXTURE_SCALE / radius;
     const double vary = get(b, e, "noise_vary_by_position", 0.0) * TEXTURE_VARY / S;
     row[GLARE_TN_AMP] = (float)(0.714 * amp);
-    row[GLARE_TN_FX] = (float)(k * get(b, e, "freq_rel_x", 1.0));
-    row[GLARE_TN_FY] = (float)(k * get(b, e, "freq_rel_y", 1.0));
+    row[GLARE_TN_FX] = (float)(k * get(b, e, "freq_rel_x", 1.0) / fmax(row[GLARE_REL_X], 1e-6));
+    row[GLARE_TN_FY] = (float)(k * get(b, e, "freq_rel_y", 1.0) / fmax(row[GLARE_REL_Y], 1e-6));
     const double px = row[GLARE_POS_X], py = row[GLARE_POS_Y];
     row[GLARE_TN_Z] = (float)fmod(
         0.3 + 37.1 * get(b, e, "rand_seed", 0.0) + vary * (0.6 * px + 0.8 * py), 4096.0);
@@ -576,6 +581,12 @@ static void measured_stats(const MsJson *nodes, int image, float *stats) {
         return;
     memcpy(stats + GLARE_STATS_SHARDS, v, GLARE_SHARD_FIELDS * sizeof *v);
     stats[GLARE_STATS_SHARDS] = fminf(fmaxf(v[0], 0.0f), GLARE_MAX_SHARDS);
+    // each shard where the image has it, when listed
+    const int listed =
+        numbers(nodes, ms_json_member(nodes, image, "shard_list"), stats + GLARE_STATS_SHARD_LIST,
+                GLARE_MAX_SHARDS * GLARE_LISTED_FIELDS) /
+        GLARE_LISTED_FIELDS;
+    stats[GLARE_STATS_LISTED] = (float)listed;
 }
 
 // One of MillSaph's own textures, as `image` ({"generate": ...}) asks: added to
