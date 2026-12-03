@@ -68,21 +68,22 @@ using Angular = std::function<Expr(int, Expr, Expr, Expr)>;
 const int NOISE_ANGLES = 4096, NOISE_TAPS = 24, NOISE_OCTAVES = 8;
 struct PolarNoises {
     Var i{"i"}, e{"e"}, which{"which"};
-    Func raw{"raw"}, thresholded{"thresholded"}, noises{"noises"}, draws{"draws"};
+    Func raw{"raw"}, thresholded{"thresholded"}, noises{"noises"}, draws{"draws"}, index{"index"};
     Func sums{"noise_sums"}, boxed{"noise_boxed"}, sums2{"noise_sums2"};
     Angular angular;
 };
 
 // The draw n of a noise (which 0: radius, 1: brightness), octave k, boil layer (lx, ly).
-inline Expr noise_draw(const Func &table, Expr which, Expr k, Expr lx, Expr ly, Expr n) {
+// (`index`: (field 0 start / 1 count, lx - LX0, ly - LY0, which x OCTAVES + octave), from
+// ms_noise_draws::INDEX)
+inline Expr noise_draw(const Func &table, const Func &index, Expr which, Expr k, Expr lx, Expr ly,
+                       Expr n) {
     using namespace ms_noise_draws;
-    Expr start = 0, count = 0;
-    for (int t = 0; t < TABLE_COUNT; ++t) {
-        const Table &d = TABLES[t];
-        Expr is = which == d.which && k == d.octave && lx == d.lx && ly == d.ly;
-        start = select(is, d.start, start);
-        count = select(is, d.count, count);
-    }
+    Expr x = lx - LX0, y = ly - LY0;
+    Expr inside = x >= 0 && x < NX && y >= 0 && y < NY && k < OCTAVES;
+    Expr slot = which * OCTAVES + min(k, OCTAVES - 1);
+    Expr cx = clamp(x, 0, NX - 1), cy = clamp(y, 0, NY - 1);
+    Expr start = index(0, cx, cy, slot), count = select(inside, index(1, cx, cy, slot), 0);
     Expr own = ms_noise::uniform(ms_noise::hash3(n, which * 64 + k, lx * 4096 + ly + 1234567));
     return select(n >= 0 && n < count, table(clamp(start + n, 0, COUNT - 1)), own);
 }
@@ -95,11 +96,22 @@ inline void polar_noises(PolarNoises &p, const Field &nf, std::function<Expr(Exp
     Expr cells = field_of(GLARE_RN_CELLS, GLARE_NB_CELLS);
     Expr octaves = clamp(cast<int>(field_of(GLARE_RN_OCTAVES, GLARE_NB_OCTAVES)), 1, NOISE_OCTAVES);
     if (lens) {
-        Buffer<float> all(ms_noise_draws::COUNT, "lensflare_noise_draws");
-        for (int n = 0; n < ms_noise_draws::COUNT; ++n)
-            all(n) = ms_noise_draws::ALL[n] * (1.0f / 65535.0f);
-        Var n("n");
-        p.draws(n) = all(n);
+        using namespace ms_noise_draws;
+        Buffer<float> all(COUNT, "lensflare_noise_draws");
+        for (int n = 0; n < COUNT; ++n)
+            all(n) = ALL[n] * (1.0f / 65535.0f);
+        Buffer<int> where(2, NX, NY, 2 * OCTAVES, "lensflare_noise_index");
+        for (int w = 0; w < 2; ++w)
+            for (int k = 0; k < OCTAVES; ++k)
+                for (int y = 0; y < NY; ++y)
+                    for (int x = 0; x < NX; ++x)
+                        for (int f = 0; f < 2; ++f)
+                            where(f, x, y, w * OCTAVES + k) = INDEX[w][k][y][x][f];
+        {
+            Var n("n"), f("f"), ix("ix"), iy("iy"), is("is");
+            p.draws(n) = all(n);
+            p.index(f, ix, iy, is) = where(f, ix, iy, is);
+        }
         Expr u = (cast<float>(i) + 0.5f) / ANGLES;
         Expr seed = cast<int>(field_of(GLARE_RN_SEED, GLARE_NB_SEED));
         RDom o(0, NOISE_OCTAVES, "noise_octave");
@@ -118,7 +130,7 @@ inline void polar_noises(PolarNoises &p, const Field &nf, std::function<Expr(Exp
         auto control = [&](Expr m) {
             Expr q = m % K + seed; // (Halide's %: 0 .. K - 1)
             auto at = [&](int ax, int ay) {
-                return noise_draw(p.draws, which, o, lx + ax, ly + ay, q);
+                return noise_draw(p.draws, p.index, which, o, lx + ax, ly + ay, q);
             };
             return (at(0, 0) * (1.0f - fx) + at(1, 0) * fx) * (1.0f - fy) +
                    (at(0, 1) * (1.0f - fx) + at(1, 1) * fx) * fy;
