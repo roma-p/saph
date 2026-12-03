@@ -234,19 +234,20 @@ inline ElementFrame element_frame(const Field &field, Expr dx, Expr dy, Expr e) 
     auto f = [&](int i) { return field(i, e); };
     ElementFrame m;
     Expr kind = f(GLARE_KIND);
-    // (Lens Flare's shift_edge s: the profile's radius r where the pixel is on the circle of
-    // radius r centred s r along the angle, (1 - s^2) r^2 + 2 s p r - |d|^2 = 0, p the offset
-    // along it; the offset then from that circle's centre)
+    // (Lens Flare's shift_edge s: the shape's radius on the screen x s cos(a) + sqrt(1 - s^2
+    // sin^2(a)), a the pixel's angle from the shift's direction (in rel_width, rel_height's
+    // frame): each radius r a circle centred s r along it at stretch 1, and the same factor on
+    // the stretched shape (rings at stretches 0.5 to 2, s 0.3 to 0.7, with stretch_distort))
     Expr s_e = f(GLARE_SHIFT_EDGE), s_c = cos(f(GLARE_SHIFT_DIR)), s_s = sin(f(GLARE_SHIFT_DIR));
-    Expr s_rx = max(f(GLARE_REL_X), 1e-6f), s_ry = max(f(GLARE_REL_Y), 1e-6f);
-    Expr s_qx = dx / s_rx, s_qy = dy / s_ry; // (in rel_width, rel_height's frame)
-    Expr s_p = s_e * (s_qx * s_c + s_qy * s_s), s_d2 = s_qx * s_qx + s_qy * s_qy;
-    Expr s_disc = s_p * s_p + (1.0f - s_e * s_e) * s_d2;
-    Expr s_den = s_p + sqrt(max(s_disc, 0.0f));
-    Expr s_r = select(s_disc >= 0.0f && s_den > 1e-6f, s_d2 / max(s_den, 1e-6f), 1e9f);
+    Expr s_qx = dx / max(f(GLARE_REL_X), 1e-6f), s_qy = dy / max(f(GLARE_REL_Y), 1e-6f);
+    Expr s_len = sqrt(s_qx * s_qx + s_qy * s_qy);
+    Expr s_cos = select(s_len > 0.0f, (s_qx * s_c + s_qy * s_s) / max(s_len, 1e-12f), 0.0f);
+    Expr s_disc = 1.0f - s_e * s_e * (1.0f - s_cos * s_cos);
+    Expr s_h = s_e * s_cos + sqrt(max(s_disc, 0.0f));
+    Expr s_k = select(s_disc >= 0.0f && s_h > 1e-6f, 1.0f / max(s_h, 1e-6f), 1e9f);
     const Expr dx0 = dx, dy0 = dy; // (the angles still around the element's centre)
-    dx = select(s_e != 0.0f, (s_qx - s_e * s_r * s_c) * s_rx, dx);
-    dy = select(s_e != 0.0f, (s_qy - s_e * s_r * s_s) * s_ry, dy);
+    dx = select(s_e != 0.0f, dx * s_k, dx);
+    dy = select(s_e != 0.0f, dy * s_k, dy);
     m.rot = f(GLARE_ROTATE);
     m.sx = dx / f(GLARE_SCALE_X), m.sy = dy / f(GLARE_SCALE_Y);
     // (Lens Flare: scaled by rel_width, rel_height in the screen's frame (q), then turned by
@@ -254,7 +255,9 @@ inline ElementFrame element_frame(const Field &field, Expr dx, Expr dy, Expr e) 
     m.turned = f(GLARE_TURNED_FRAME) == 1.0f;
     m.cr = cos(m.rot), m.sr = sin(m.rot);
     m.qx = dx / max(f(GLARE_REL_X), 1e-6f), m.qy = dy / max(f(GLARE_REL_Y), 1e-6f);
-    Expr tx = m.qx * m.cr + m.qy * m.sr, ty = -m.qx * m.sr + m.qy * m.cr;
+    // (its shape's turn: GLARE_UNTURN less, its angles' the whole of it)
+    Expr u_rot = m.rot - f(GLARE_UNTURN), u_c = cos(u_rot), u_s = sin(u_rot);
+    Expr tx = m.qx * u_c + m.qy * u_s, ty = -m.qx * u_s + m.qy * u_c;
     // (Glare's renderer 8 (2): Rel Width / Height along x, y, turned, then the stretch: the
     // angle frame's point over the stretch alone, SCALE / ANGLE)
     Expr spun = f(GLARE_TURNED_FRAME) == 2.0f;
@@ -266,12 +269,18 @@ inline ElementFrame element_frame(const Field &field, Expr dx, Expr dy, Expr e) 
     // (Lens Flare, stretch_distort of strength k: the shape (not its image), in units of R,
     // from y to y + k (0.213 - 0.311 y + 0.515 y^2), x x (1 + 0.472 k y); fitted at 7
     // stretches and strengths, 1-5 % of the pixels)
-    // A polar flare's (GLARE_LIMACON b): the radius / (1 - 0.3 b - b cos(angle)), from the
-    // element's x (none where that is not above 0)
+    // A polar flare's (GLARE_LIMACON b): its radius on the screen x 1 - b (1 - 1 / sqrt 2) -
+    // b / sqrt 2 cos(a), a the angle from its x without the stretch (from its -y with
+    // polygon_offset90_p, GLARE_LIM_AXIS 1): a cardioid at b 1
     Expr dk = f(GLARE_DISTORT), Rd = max(f(GLARE_R), 1e-6f);
-    Expr pb = f(GLARE_LIMACON), pr = sqrt(ex * ex + ey * ey);
-    Expr rho = 1.0f - 0.3f * pb - pb * select(pr > 0.0f, ex / max(pr, 1e-12f), 0.0f);
-    Expr pscale = select(rho > 1e-3f, 1.0f / rho, 1e6f);
+    Expr pb = f(GLARE_LIMACON);
+    Expr l_ax = select(m.turned, tx / f(GLARE_ANGLE_X), m.sx * m.cr + m.sy * m.sr);
+    Expr l_ay = select(m.turned, ty / f(GLARE_ANGLE_Y), -m.sx * m.sr + m.sy * m.cr);
+    Expr l_r = sqrt(l_ax * l_ax + l_ay * l_ay);
+    Expr l_c =
+        select(l_r > 0.0f, select(f(GLARE_LIM_AXIS) == 1.0f, -l_ay, l_ax) / max(l_r, 1e-12f), 0.0f);
+    Expr rho = 1.0f - pb * (1.0f - 0.70710678f) - pb * 0.70710678f * l_c;
+    Expr pscale = select(rho > 1e-4f, 1.0f / rho, 1e6f);
     Expr qa = dk * 0.515f, qb = 1.0f - dk * 0.311f, qc = dk * 0.213f - ey / Rd;
     Expr root = -2.0f * qc / (qb + sqrt(max(qb * qb - 4.0f * qa * qc, 0.0f)));
     Expr ex_d = select(dk != 0.0f, ex / (1.0f + dk * 0.472f * root), pb != 0.0f, ex * pscale, ex);

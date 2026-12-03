@@ -252,6 +252,12 @@ void ms_style_add_element(GlareBuilder *b, int e) {
     const double kx = blob ? stretch : wider ? sqrt(s) : stretch;
     const double ky = blob ? stretch : wider ? stretch : sqrt(s);
     row[GLARE_ROTATE] += (float)((get(b, e, "rotate", 0.0) + g->rotate) * RADIANS);
+    // (Lens Flare: a polar flare with a shift_edge: its shape (stretch, shift, stretch_distort)
+    // not turned by its rotate, along the screen's x or rotate_to_pivot's axis, its angles
+    // (sector, noises) turned; rings at rotate 0, 45, 90, 2 hotspots, with and without
+    // rotate_to_pivot)
+    if (g->lens && is_type(b, e, "polar_flare") && get(b, e, "shift_edge", 0.0) != 0.0)
+        row[GLARE_UNTURN] = (float)(get(b, e, "rotate", 0.0) * RADIANS);
     // (Lens Flare: rel_width, rel_height in the screen's frame, whatever the rotation, the
     // stretch in the element's own; measured on Big Red's and Photonic's streaks: turned
     // rays and polygons squeezed flat)

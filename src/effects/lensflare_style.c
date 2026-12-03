@@ -111,15 +111,21 @@ void ms_lens_place(const GlareBuilder *b, int e, float *row, double *size_k, dou
     // stretch_distort d: d |log2 stretch|^1.46 (none without a stretch; ms_glare::element_value),
     // at most 1 (the reference's saturates: d 0.183 and 0.5 the same at stretch 8 and 16; the
     // cap fitted at 2-16, 0.6 to 1.5)
-    // A polar flare: its radius divided by 1 - 0.3 b - b cos(angle), b = k x 0.82
-    // |log2 stretch|^0.64 (stretch below 1) or 0.6 (above): a limacon along its x (fitted on a
-    // ring at stretches 1/8 to 8, k 0.1 to 1; stretch_direction: no change)
+    // A polar flare: its radius on the screen x 1 - b (1 - 1 / sqrt 2) - b / sqrt 2 cos(a), b =
+    // d (max(stretch, 1 / stretch) - 1) at most 1, a the angle from its x without the stretch
+    // (from its -y with polygon_offset90_p): rings at stretches 0.5 to 3, d 0.4 to 4.3, both
+    // ways, within 1 % of the radius
     const double stretch = fmax(get(b, e, "stretch", 1.0), 1e-6), l2 = fabs(log2(stretch));
     const double strength = fmin(get(b, e, "stretch_distort", 0.0) * pow(l2, 1.46), 1.0);
     const int polar = is_type(b, e, "polar_flare");
     row[GLARE_DISTORT] = polar ? 0.0f : (float)strength;
+    // (the stretch with offset_stretch_by_dist's: Faded Hoop of Canon Sumire 85mm at 3 distances)
+    const double grown = fmax(1.0 / (1.0 / (stretch + stretch_add[0]) + stretch_add[1]), 1e-6);
     row[GLARE_LIMACON] =
-        polar ? (float)(strength * (stretch < 1.0 ? 0.82 * pow(l2, 0.64) : 0.6)) : 0.0f;
+        polar
+            ? (float)fmin(get(b, e, "stretch_distort", 0.0) * (fmax(grown, 1.0 / grown) - 1.0), 1.0)
+            : 0.0f;
+    row[GLARE_LIM_AXIS] = (float)(get(b, e, "polygon_offset90_p", 0.0) != 0.0);
     row[GLARE_ATMOSPHERE] = (float)(get(b, e, "ignore_atmosphere", 0.0) == 0.0);
     for (int k = 0; k < 3; ++k)
         gain[k] = by_bright * (at_hotspot ? g->hot_gain[k] : g->other_gain[k]) *
@@ -347,7 +353,9 @@ void ms_lens_shadow(GlareBuilder *b, int e, int owner) {
     const double R = b->last_r;
     const double ax = g->pivot[0] - g->hotspot[0], ay = g->pivot[1] - g->hotspot[1];
     const double length = sqrt(ax * ax + ay * ay);
-    const double ux = length > 0 ? ax / length : 1.0, uy = length > 0 ? ay / length : 0.0;
+    // (the hotspot on the pivot: the axis towards +x, as ms_lens_place has it; the reference's
+    // shadows there, 4 fancy spots "use element" at centres -0.47 .. 0.44: exact)
+    const double ux = length > 0 ? ax / length : -1.0, uy = length > 0 ? ay / length : 0.0;
     float *row = b->rows[owner];
     // the reference point, from the pivot
     const int use_element = ms_json_is(b->nodes, e, "shadow_dist_calc", "use element");

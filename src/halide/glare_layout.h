@@ -163,6 +163,8 @@ enum {
     GLARE_REL_Y,    // frame (GLARE_SCALE_*: the stretch alone)
     GLARE_DISTORT,  // Lens Flare: stretch_distort's strength (ms_glare::element_value)
     GLARE_LIMACON,  // Lens Flare, a polar flare's stretch_distort: b (ms_glare::element_value)
+    GLARE_LIM_AXIS, // Lens Flare, a polar flare's: from its x (0), its -y (1)
+    GLARE_UNTURN,   // Lens Flare: its shape turned by GLARE_ROTATE less this
     GLARE_RAY_MIN,  // RAYS: the shortest line / the longest (1: all the longest)
     GLARE_RAY_SEED, // RAYS: the lines' random lengths and turns: seed, jitter_angles
     GLARE_RAY_JITTER,
