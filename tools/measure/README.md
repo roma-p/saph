@@ -28,6 +28,7 @@ This folder has the tools; `HANDOFF.md` has the working rules of the project.
 | `look.py` | How a render looks to an artist: the viewer's sRGB, the unlicensed reference's cross (mask, filled for display), whole-preset display scores, an element's look statistics and their criteria (`texture_verdict`), the angles of a rays element's lines (`line_angles`). |
 | `lf_hd.py` | Lens Flare in HD as the preset browser frames it: `jobs` (any batch re-framed at 1920 x 1080, plus the cross alone), `rank` (display-space scores, worst first), `sheet` (reference with its cross filled, MillSaph, their difference x4: red where the reference is brighter, cyan where MillSaph is), `flip` (A/B GIFs: stills alternate, sequences side by side). |
 | `lf_compare_nk.py` | A Nuke script comparing Lens Flare presets by eye: per preset the reference's node, MillSaph's and their Merge difference, on black or a plate, same hotspot and pivot (wipe / flip in the viewer). |
+| `noise_draws.py` | Lens Flare's measured noise draws (the `.npy` tables of a measuring folder) into `src/halide/lensflare_noise_layout.h` and `src/effects/lensflare_noise_draws.c`. The laws, the constants' origin and how to measure them: `RANDOM.md`. |
 | `bitexact.sh` | Whether a change renders exactly as before: `build/` against a commit built in a worktree, every case of `tools/test_cases.txt` on the CPU and the GPU, byte for byte. |
 
 Everything goes through `~/millsaph_measure/` (in the home folder: Nuke's interface may not
