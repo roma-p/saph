@@ -23,10 +23,14 @@ typedef struct {
     double gamma;                                 // each element's brightness b -> b^(1 / gamma)
     double hot_gain[3], other_gain[3], rays_gain; // the families' brightness x colour
     double other_width, rays_rotate;
+    double color[3], saturation; // Color, Saturation: each element's colours (ms_lens_colour)
     // The Center and Edge Triggers: (scale - 1) x their weight here, for the brightness and
     // the widths (each element scales them by its brightness_ and width_response).
     double center_bright, center_width, edge_bright, edge_width;
 } MsGlareGlobals;
+
+// Lens Flare's Saturation on a colour (lensflare_style.c ms_lens_colour).
+void ms_lens_saturate(double saturation, const double in[3], float out[3]);
 
 // Lens Flare: MillSaph's own textures the lens asks for (an element's "image": {"generate":
 // "dirt" | "glint" | "ramp" | "iris" | "field" | "measured", "seed", "amount", "scale",

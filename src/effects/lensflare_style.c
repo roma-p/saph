@@ -85,9 +85,10 @@ void ms_lens_place(const GlareBuilder *b, int e, float *row, double *size_k, dou
     // turn, measured on a polar flare's sector)
     if (get(b, e, "rotate_to_pivot", 0.0) != 0.0)
         row[GLARE_ROTATE] += (float)(atan2(uy, ux) - PI);
-    // the families: at the hotspot (center 1), the others; the rays also by their own knobs
+    // the families: at the hotspot (center 1), the others; the rays (and the rays_p elements:
+    // lens_rays_p) also by their own knobs
     const int at_hotspot = fabs(get(b, e, "center", 1.0) - 1.0) < 1e-6;
-    const int rays = is_type(b, e, "rays");
+    const int rays_p = lens_rays_p(b, e), rays = rays_p || is_type(b, e, "rays");
     // the triggers, as much as the element responds to them (center_trigger, edge_trigger 0:
     // not to that one)
     const double rb = get(b, e, "brightness_response", 1.0);
@@ -106,7 +107,15 @@ void ms_lens_place(const GlareBuilder *b, int e, float *row, double *size_k, dou
     const double by_bright =
         by_dist(b, e, sbd, d, "brightness_scale_inverted", "min_brightness_scale");
     const double by_width = by_dist(b, e, swd, d, "width_scale_inverted", "min_width_scale");
-    *size_k = by_width * shrink * (at_hotspot ? 1.0 : g->other_width) * triggers_width;
+    // Other Width: the elements away from the hotspot but the rays and those with rays_p (the
+    // lens's polar flares and textures the Rays settings act on) (6 presets' elements isolated
+    // at 0.6 and 1.8: blobs, spots, fancy spots, hexagons, textures and Canon Sumire's polar
+    // flares (rays_p 0) scaled; rays and polar flares with rays_p unchanged, whatever their
+    // center)
+    const int widened = !at_hotspot && !rays;
+    *size_k = by_width * shrink * (widened ? g->other_width : 1.0) * triggers_width;
+    if (rays_p) // (the rays: their length, add_rays)
+        *size_k *= g->rays_length;
     row[GLARE_TURNED_FRAME] = 1.0f;
     // stretch_distort d, a spot's: d |log2 stretch|^1.46 (none without a stretch;
     // ms_glare::element_value), at most 1 (the reference's saturates: d 0.183 and 0.5 the same at
@@ -133,7 +142,10 @@ void ms_lens_place(const GlareBuilder *b, int e, float *row, double *size_k, dou
     for (int k = 0; k < 3; ++k)
         gain[k] = by_bright * (at_hotspot ? g->hot_gain[k] : g->other_gain[k]) *
                   (rays ? g->rays_gain : 1.0) * triggers_bright;
-    if (rays)
+    // (but a rays_p polar flare with a shift_edge: not turned at all, with or without
+    // rotate_to_pivot; Mir-1's and They Came At Night's shifted rings at -80, 35)
+    const int shifted = rays_p && get(b, e, "shift_edge", 0.0) != 0.0;
+    if (rays && !shifted)
         row[GLARE_ROTATE] += (float)(g->rays_rotate * RADIANS);
 }
 
@@ -234,9 +246,9 @@ static const float FLAT_DRAWS[2][4][FLAT_SEEDS] = {
 // of the octaves from 1, the kernel adds octave 0's) into the row's fields from `cells` on
 // (GLARE_*_CELLS, SEED, FLAT; OCTAVES apart); `which` 0 the radius noise, 1 noise_brightness.
 static void noise_fields(const GlareBuilder *b, int e, int which, const char *freq_key,
-                         const char *octaves_key, float *cells, float *seed_out, float *octaves_out,
-                         float *flat) {
-    const double freq = fmax(get(b, e, freq_key, which ? 120.0 : 5.0), 0.0);
+                         const char *octaves_key, double freq_scale, float *cells, float *seed_out,
+                         float *octaves_out, float *flat) {
+    const double freq = fmax(get(b, e, freq_key, which ? 120.0 : 5.0) * freq_scale, 0.0);
     const int octaves = (int)fmin(fmax(get(b, e, octaves_key, 1.0), 1.0), NOISE_OCTAVES);
     const double seed = floor(get(b, e, "rand_seed", 0.0));
     *cells = (float)(2.0 * floor(fmin(1.75 * freq, 1e7)));
@@ -303,10 +315,14 @@ void ms_lens_polar_noises(const GlareBuilder *b, int e, float *row) {
         glare_polar_noises(b, e, row);
         return;
     }
+    // (rays_p: x Rays Num Scale, Rays Thickness; lens_rays_p)
+    const int rays_p = lens_rays_p(b, e);
+    const double num = rays_p ? b->g->rays_num_scale : 1.0;
+    const double thick = rays_p ? b->g->rays_thickness : 1.0;
     if (get(b, e, "r_noise_min", 1.0) != 1.0 || get(b, e, "r_noise_max", 1.0) != 1.0) {
         // The radius noise: the radius x r_noise_min + (r_noise_max - r_noise_min) x the noise
         // (not boiling)
-        noise_fields(b, e, 0, "r_noise_freq", "r_noise_octaves", &row[GLARE_RN_CELLS],
+        noise_fields(b, e, 0, "r_noise_freq", "r_noise_octaves", num, &row[GLARE_RN_CELLS],
                      &row[GLARE_RN_SEED], &row[GLARE_RN_OCTAVES], &row[GLARE_RN_FLAT]);
         row[GLARE_RN_MIN] = (float)get(b, e, "r_noise_min", 1.0);
         row[GLARE_RN_MAX] = (float)get(b, e, "r_noise_max", 1.0);
@@ -314,10 +330,10 @@ void ms_lens_polar_noises(const GlareBuilder *b, int e, float *row) {
     if (get(b, e, "noise_brightness", 0.0) != 0.0) {
         // noise_brightness: x it x the noise thresholded by noise_width and noise_softness as
         // the waves, averaged over blur_theta_map x the sector.
-        noise_fields(b, e, 1, "noise_freq", "noise_octaves", &row[GLARE_NB_CELLS],
+        noise_fields(b, e, 1, "noise_freq", "noise_octaves", num, &row[GLARE_NB_CELLS],
                      &row[GLARE_NB_SEED], &row[GLARE_NB_OCTAVES], &row[GLARE_NB_FLAT]);
         row[GLARE_NB] = (float)get(b, e, "noise_brightness", 0.0);
-        row[GLARE_NB_WIDTH] = (float)get(b, e, "noise_width", 0.3);
+        row[GLARE_NB_WIDTH] = (float)(get(b, e, "noise_width", 0.3) * thick);
         row[GLARE_NB_SOFT] = (float)get(b, e, "noise_softness", 1.0);
         row[GLARE_NB_BLUR] = (float)fmin(fmax(get(b, e, "blur_theta_map", 0.0), 0.0), 1.0);
         // noise_boil_speed s: the draws read between their layers (bilinearly) at s x the
@@ -665,6 +681,41 @@ static int generated(GlareBuilder *b, int image, int *w, int *h, size_t *start) 
     return 1;
 }
 
+// Saturation s: on each element's colour (each stop's, x its gains, Color included; after
+// Gamma), v -> max(l + (v - l) s, 0), l = (5 r + 8 g + 3 b) / 16; the stops then
+// interpolated. Pure red, green, blue blobs at 0.5: the weights exact; a blob at 1.8 after
+// Gamma, Color or Hotspot Color: exact, its blue at 0; a polar flare of 2 stops: its stops
+// saturated (red 0 at its peak, the sum's law would not). (Not its image's texels: an image
+// of the lens multiplies the colours as they are.)
+// (an element of negative colours, darkening: saturated as its opposite)
+void ms_lens_saturate(double saturation, const double in[3], float out[3]) {
+    const double sign = in[0] + in[1] + in[2] < 0.0 ? -1.0 : 1.0;
+    const double l = sign * (5.0 * in[0] + 8.0 * in[1] + 3.0 * in[2]) / 16.0;
+    for (int c = 0; c < 3; ++c)
+        out[c] = (float)(saturation == 1.0 ? in[c]
+                                           : sign * fmax(l + (sign * in[c] - l) * saturation, 0.0));
+}
+
+void ms_lens_colour(const GlareBuilder *b, float *row) {
+    const MsGlareGlobals *g = b->g;
+    double v[3];
+    if (row[GLARE_KIND] == GLARE_STOPS) {
+        const int stops = (int)row[GLARE_STOP_COUNT];
+        for (int k = 0; k < stops && k < GLARE_MAX_STOPS; ++k) {
+            float *stop = &row[GLARE_STOP_COLORS + 3 * k];
+            for (int c = 0; c < 3; ++c)
+                v[c] = (double)stop[c] * row[GLARE_GAIN_R + c] * g->color[c];
+            ms_lens_saturate(g->saturation, v, stop);
+        }
+        for (int c = 0; c < 3; ++c)
+            row[GLARE_GAIN_R + c] = 1.0f;
+        return;
+    }
+    for (int c = 0; c < 3; ++c)
+        v[c] = (double)row[GLARE_GAIN_R + c] * g->color[c];
+    ms_lens_saturate(g->saturation, v, &row[GLARE_GAIN_R]);
+}
+
 // Element e's image (its "image": {"save_index": k} or {"generate": ...}) on its
 // row (just added):
 // where it is and how big (fitted on MillSaph's test images at 512 x 512, exact maps): the
@@ -754,14 +805,20 @@ void ms_lens_image(GlareBuilder *b, int e, float *row) {
         // the image alone, as far as its corners reach, x its colours (not its brightness)
         const double reach = 0.5 * texel * hypot(w, h) * fmax(fmax(sx, sy), 1.0) *
                              fmax(fmax(row[GLARE_REL_X], row[GLARE_REL_Y]), 1.0);
-        double bright = get(b, e, "brightness", 1.0);
-        if (g->gamma > 0 && bright > 0)
-            bright = pow(bright, 1.0 / g->gamma);
+        // (its gain: the Lens Flare's factors, add_stops' brightness left out; under Gamma g,
+        // the image's texels v^(1 / g), its colours unchanged: a texture of colours (1, 0.2,
+        // 0.05) on an image (1, 0.5, 0.1) at brightness 0.25 and 2: exact)
+        double colors[3] = {1, 1, 1}, tint[3] = {1, 1, 1};
+        get_list(b, e, "colors", colors, 3);
+        get_list(b, e, "tint", tint, 3);
+        const double bright = get(b, e, "brightness", 1.0);
         row[GLARE_KIND] = GLARE_IMAGE;
         row[GLARE_R] = (float)(reach + 2.0 * texel);
         row[GLARE_SCALE_X] = row[GLARE_SCALE_Y] = 1.0f;
         for (int c = 0; c < 3; ++c)
-            row[GLARE_GAIN_R + c] *=
-                (float)(bright > 0 ? row[GLARE_STOP_COLORS + c] / bright : 0.0);
+            row[GLARE_GAIN_R + c] *= (float)(bright > 0 ? tint[c] * colors[c] : 0.0);
     }
+    // (Gamma and Saturation on its texels: ms_lensflare_draw; on a spot too: its stops'
+    // colours x the image, each raised; a flat (1, 0.5, 0.1) image on a white spot at
+    // brightness 0.25: exact)
 }

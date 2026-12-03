@@ -50,6 +50,16 @@ static inline int is_type(const GlareBuilder *b, int e, const char *type) {
     return ms_json_is(b->nodes, e, "type", type);
 }
 
+// Lens Flare: an element (not a rays one) the Rays settings act on too, the lens's "rays_p"
+// (polar flares, textures): Rays Brightness and Rays Rotate as on the rays (Rotate not on a polar
+// flare with a shift_edge: ms_lens_place), Rays Length x its
+// size, Rays Num Scale x its noises' and waves' frequencies (noise_freq, r_noise_freq,
+// wave_freq), Rays Thickness x their widths (noise_width, wave_width). Measured one element at a
+// time (8 polar flares and a texture, each setting at 2 values): within the base's difference.
+static inline int lens_rays_p(const GlareBuilder *b, int e) {
+    return b->g->lens && !b->as_shadow && !is_type(b, e, "rays") && get(b, e, "rays_p", 0.0) != 0.0;
+}
+
 // MillSaph's random: a number in [0, 1) by (seed, i, k) (an integer hash; not the reference's).
 static inline double random01(double seed, int i, int k) {
     uint32_t h = (uint32_t)(int32_t)floor(seed * 1000.0) * 0x9e3779b9u ^ (uint32_t)i * 0x85ebca6bu ^
@@ -82,5 +92,7 @@ void ms_lens_polar_noises(const GlareBuilder *b, int e, float *row);
 // its image and its shadow, once its row (`owner`) is added;
 void ms_lens_image(GlareBuilder *b, int e, float *row);
 void ms_lens_shadow(GlareBuilder *b, int e, int owner);
+// its colours x Color, saturated (once its image is set);
+void ms_lens_colour(const GlareBuilder *b, float *row);
 // the texels of the lens's own images.
 size_t ms_lens_texel_count(const MsJson *nodes);

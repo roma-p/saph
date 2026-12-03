@@ -135,6 +135,8 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
     Input<int> octaves{"octaves"};
     // Occlusion Scale Brightness and Widths, minus 1
     Input<float> occluded_bright{"occluded_bright"}, occluded_width{"occluded_width"};
+    // Gamma (1 / its value) and Saturation on the images' texels
+    Input<float> tex_gamma{"tex_gamma"}, tex_saturation{"tex_saturation"};
     Output<Buffer<float, 3>> flare{"flare"};
 
     void generate() {
@@ -236,6 +238,25 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
             Expr v = streak_table(i0, slot) * (1.0f - w) + streak_table(i0 + 1, slot) * w;
             return select(field(GLARE_STREAK_AMP, el) != 0.0f, v, 1.0f);
         };
+        // The images' texels under Gamma g and Saturation s (as the elements' colours,
+        // glare_style.c lit(), lensflare_style.c ms_lens_colour): each value v^(1 / g), then
+        // max(l + (v - l) s, 0), l = (5 r + 8 g + 3 b) / 16 (a texel's 3 floats in a row of
+        // the buffer, or across two); once, before the elements.
+        Var tu_("tu"), tv_("tv");
+        Func lit_texels("lit_texels");
+        {
+            Expr i = tv_ * GLARE_TEXEL_ROW + tu_, ch = i % 3, base = i - ch;
+            auto raised = [&](Expr at) {
+                Expr t = texels(clamp(at % GLARE_TEXEL_ROW, 0, GLARE_TEXEL_ROW - 1),
+                                clamp(at / GLARE_TEXEL_ROW, 0, texels.dim(1).extent() - 1));
+                return select(tex_gamma == 1.0f, t, pow(max(t, 0.0f), tex_gamma));
+            };
+            Expr r = raised(base), g = raised(base + 1), b = raised(base + 2);
+            Expr v = select(ch == 0, r, ch == 1, g, b);
+            Expr l = (5.0f * r + 8.0f * g + 3.0f * b) * (1.0f / 16.0f);
+            lit_texels(tu_, tv_) =
+                select(tex_saturation == 1.0f, v, max(l + (v - l) * tex_saturation, 0.0f));
+        }
         // The element's image (if any) at the pixel: bilinear between its texels, 0 off it.
         Expr tx = cast<float>(x) + 0.5f - field(GLARE_TEX_X, e);
         Expr ty = cast<float>(y) + 0.5f - field(GLARE_TEX_Y, e);
@@ -249,8 +270,8 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
             Expr on = i >= 0 && i < iw && j >= 0 && j < ih;
             Expr at = start + (clamp(j, 0, max(ih - 1, 0)) * iw + clamp(i, 0, max(iw - 1, 0))) * 3 +
                       clamp(c, 0, 2);
-            Expr value = texels(clamp(at % GLARE_TEXEL_ROW, 0, GLARE_TEXEL_ROW - 1),
-                                clamp(at / GLARE_TEXEL_ROW, 0, texels.dim(1).extent() - 1));
+            Expr value = lit_texels(clamp(at % GLARE_TEXEL_ROW, 0, GLARE_TEXEL_ROW - 1),
+                                    clamp(at / GLARE_TEXEL_ROW, 0, texels.dim(1).extent() - 1));
             return select(on, value, 0.0f);
         };
         Expr sampled = (texel(0, 0) * (1.0f - fu) + texel(1, 0) * fu) * (1.0f - fv) +
@@ -324,8 +345,11 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
         pn.boxed.compute_root().bound(i, 0, ANGLES).bound(e, 0, GLARE_MAX_ELEMENTS);
         pn.sums2.compute_root().bound(i, 0, ANGLES + 1).bound(e, 0, GLARE_MAX_ELEMENTS);
         streak_table.compute_root().bound(si, 0, STREAK_SAMPLES).bound(e, 0, GLARE_MAX_ELEMENTS);
+        lit_texels.compute_root();
         if (gpu) {
             Var io("io"), ii("ii");
+            Var to("to"), ti("ti"), tvo("tvo"), tvi("tvi");
+            lit_texels.gpu_tile(tu_, tv_, to, tvo, ti, tvi, 64, 4);
             noises.gpu_tile(i, io, ii, 64);
             Var ko("ko"), ki("ki");
             profile.gpu_tile(k, ko, ki, 128);
@@ -340,6 +364,7 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
             Var so("so"), sj("sj");
             streak_table.gpu_tile(si, so, sj, 64);
         } else {
+            lit_texels.parallel(tv_).vectorize(tu_, 8);
             noises.parallel(e).vectorize(i, 8);
             profile.parallel(e).vectorize(k, 8);
             thresholded.parallel(e).vectorize(i, 8);

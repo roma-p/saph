@@ -2,7 +2,8 @@
 // along the axis from the Pivot through the Hotspot (src/halide/lensflare_generator.cpp).
 //   - the lens (a JSON text, glare_style.c in lens mode): each element at pivot + center x
 //     (hotspot - pivot), sized by Scale Widths (x 1.375, Glare's size unit), scaled by its
-//     distance to the pivot as it asks, its brightness b -> b^(1 / Gamma); the elements at
+//     distance to the pivot as it asks, its brightness x its colours v -> v^(1 / Gamma), then
+//     x Color and saturated by Saturation (glare_style.c lit(), ms_lens_colour); the elements at
 //     the hotspot (center 1) by the Hotspot settings, the others by the Other ones, the rays
 //     also by the Rays ones
 //   - the Center and Edge Triggers: the whole flare brighter and wider when the hotspot is
@@ -11,7 +12,7 @@
 //     Diffraction Glow: its edges near the hotspot glow
 //   - the Atmosphere: the elements (but those that ignore it) x a noise over the frame,
 //     changing over time (MillSaph's own noise)
-//   - the finish: Brightness x Color, Hue Shift, Saturation, Blur Flare; screened over (or
+//   - the finish: Brightness, Hue Shift, Blur Flare; screened over (or
 //     added to) the Source x Bg Brightness, or alone; Tint Bg Whites, Affect Alpha
 // The Preset menu picks one of MillSaph's own lenses (presets/lensflare) instead of the Lens
 // text. Scale Widths, Blur Flare and the triggers' sizes are "normalised" values, so hosts show
@@ -257,7 +258,7 @@ static const MsParam params[] = {
     MS_COLOUR(OTHER_COLOR, "other_color", "Other Color",
               "Scales the color of the elements away from the hotspot."),
     MS_RELATIVE(OTHER_WIDTH, "other_width", "Other Width",
-                "Scales the size of the elements away from the hotspot.", 1.0),
+                "Scales the size of the elements away from the hotspot (not the rays).", 1.0),
     MS_FRACTION(BG_BRIGHTNESS, "bg_brightness", "Bg Brightness",
                 "Scales the Source under the flare.", 1.0),
     [COMBINE] = {.type = MS_PARAM_CHOICE,
@@ -372,6 +373,7 @@ typedef struct {
     int spot[2], square;         // the occlusion's square: its centre pixel, its half side
     float gain[3], hue, saturation, blur_frac, bg, affect_alpha;
     float occluded_bright, occluded_width; // Occlusion Scale Brightness, Widths, minus 1
+    float tex_gamma, tex_saturation;       // 1 / Gamma, Saturation (the images' texels)
     float flicker_amp, flicker_z, flicker_dead, flicker_scale; // (ms_lensflare_finish)
     // the Atmosphere (draw)
     MsAtmosphere atmosphere;
@@ -396,19 +398,20 @@ static int run(MsApi api, void *user) {
                            MS_INT("hotspot_x", j->spot[0]), MS_INT("hotspot_y", j->spot[1]),
                            MS_INT("reach", j->square), MS_IMAGE("visible", j->visible));
     if (status == 0)
-        status =
-            MS_KERNEL(MS_K_LENSFLARE_DRAW, api, MS_IMAGE("rows", j->rows),
-                      MS_IMAGE("noise_rows", j->noise_rows), MS_INT("plain", j->sizes[0]),
-                      MS_INT("shadowed", j->sizes[1]), MS_INT("special", j->sizes[2]),
-                      MS_INT("special_shadowed", j->sizes[3]), MS_IMAGE("texels", j->texels),
-                      MS_IMAGE("noise_draws", j->draws), MS_IMAGE("visible", j->visible),
-                      MS_INT("count", j->count > 0 ? j->count : 1),
-                      MS_INT("samples", profile_samples(j->count)),
-                      MS_FLOAT("amp", j->atmosphere.amp), MS_FLOAT("freq", j->atmosphere.freq),
-                      MS_FLOAT("persistence", j->atmosphere.persistence),
-                      MS_FLOAT("z", j->atmosphere.z), MS_INT("octaves", j->atmosphere.octaves),
-                      MS_FLOAT("occluded_bright", j->occluded_bright),
-                      MS_FLOAT("occluded_width", j->occluded_width), MS_IMAGE("flare", j->flare));
+        status = MS_KERNEL(
+            MS_K_LENSFLARE_DRAW, api, MS_IMAGE("rows", j->rows),
+            MS_IMAGE("noise_rows", j->noise_rows), MS_INT("plain", j->sizes[0]),
+            MS_INT("shadowed", j->sizes[1]), MS_INT("special", j->sizes[2]),
+            MS_INT("special_shadowed", j->sizes[3]), MS_IMAGE("texels", j->texels),
+            MS_IMAGE("noise_draws", j->draws), MS_IMAGE("visible", j->visible),
+            MS_INT("count", j->count > 0 ? j->count : 1),
+            MS_INT("samples", profile_samples(j->count)), MS_FLOAT("amp", j->atmosphere.amp),
+            MS_FLOAT("freq", j->atmosphere.freq),
+            MS_FLOAT("persistence", j->atmosphere.persistence), MS_FLOAT("z", j->atmosphere.z),
+            MS_INT("octaves", j->atmosphere.octaves),
+            MS_FLOAT("occluded_bright", j->occluded_bright),
+            MS_FLOAT("occluded_width", j->occluded_width), MS_FLOAT("tex_gamma", j->tex_gamma),
+            MS_FLOAT("tex_saturation", j->tex_saturation), MS_IMAGE("flare", j->flare));
     if (status == 0 && j->glowed)
         status = MS_KERNEL(MS_K_LENSFLARE_GLOW, api, MS_IMAGE("flare", j->flare),
                            MS_IMAGE("occluder", j->occluder), MS_INT("from", j->from),
@@ -616,6 +619,8 @@ static void lens_globals(const double *v, double fw, double fh, MsGlareGlobals *
         .rays_gain = v[RAYS_BRIGHTNESS],
         .other_width = v[OTHER_WIDTH],
         .rays_rotate = v[RAYS_ROTATE],
+        .color = {v[COLOR], v[COLOR + 1], v[COLOR + 2]},
+        .saturation = v[SATURATION],
         .center_bright = (v[CENTER_SCALE_BRIGHTNESS] - 1.0) * wc,
         .center_width = (v[CENTER_SCALE_WIDTHS] - 1.0) * wc,
         .edge_bright = (v[EDGE_SCALE_BRIGHTNESS] - 1.0) * we,
@@ -633,7 +638,7 @@ static void frame_settings(const MsRender *r, Job *j) {
     j->from = r->connected[OCCLUSION] ? (int)v[OCCLUSION_FROM] : 0;
     j->invert = (int)v[INVERT_OCCLUSION];
     j->hue = (float)(v[HUE_SHIFT] - floor(v[HUE_SHIFT]));
-    j->saturation = (float)v[SATURATION];
+    j->saturation = 1.0f; // (Saturation and Color: on each element, ms_lens_colour)
     j->bg = (float)v[BG_BRIGHTNESS];
     j->combine = (int)v[COMBINE];
     j->tint = (int)v[TINT_BG_WHITES];
@@ -658,8 +663,10 @@ static void frame_settings(const MsRender *r, Job *j) {
     j->flicker_scale = (float)pow(fmax(1.0 - v[FLICKER_RANDOMNESS], 0.0), 0.87);
     j->occluded_bright = (float)(v[OCCLUSION_SCALE_BRIGHTNESS] - 1.0);
     j->occluded_width = (float)(v[OCCLUSION_SCALE_WIDTHS] - 1.0);
+    j->tex_gamma = (float)(v[GAMMA] > 0 ? 1.0 / v[GAMMA] : 1.0);
+    j->tex_saturation = (float)v[SATURATION];
     for (int c = 0; c < 3; ++c)
-        j->gain[c] = (float)(v[BRIGHTNESS] * v[COLOR + c]);
+        j->gain[c] = (float)v[BRIGHTNESS];
 }
 
 // The Motion Blur: the elements at `samples` times spread evenly over the shutter (Shutter
@@ -840,9 +847,11 @@ static int glow_settings(const double *v, Job *j) {
     j->glow_at[0] = (float)v[HOTSPOT];
     j->glow_at[1] = (float)(v[HOTSPOT_Y] + 1.0);
     j->reach = (float)(1.937 * v[GLOW_RADIUS]);
+    double gain[3];
     for (int c = 0; c < 3; ++c)
-        j->glow_gain[c] = (float)(45.23 * v[DIFFRACTION_GLOW] * v[GLOW_COLOR + c] *
-                                  v[HOTSPOT_BRIGHT] * v[HOTSPOT_COLOR + c]);
+        gain[c] = 45.23 * v[DIFFRACTION_GLOW] * v[GLOW_COLOR + c] * v[HOTSPOT_BRIGHT] *
+                  v[HOTSPOT_COLOR + c] * v[COLOR + c];
+    ms_lens_saturate(v[SATURATION], gain, j->glow_gain); // (x Color, saturated: as an element)
     return j->from && v[DIFFRACTION_GLOW] > 0;
 }
 

@@ -88,6 +88,7 @@ static const char *const POLAR = "polar_flare";
 static const char *const RAYS = "rays";
 static const char *const NOT_RAYS = "blob|spot|ring|polar_flare|fancy_spot|hexagon|texture|container";
 static const char *const GEN = "generator";
+static const char *const RAYS_P = "polar_flare|texture"; // (the elements with rays_p)
 
 const std::vector<const char *> &groups() {
     static const std::vector<const char *> list = {
@@ -159,6 +160,8 @@ const std::vector<Field> &fields() {
         {"r_noise_freq", "Radius Rand Freq", "Options", Kind::Number, 5, 0.1, 64, nullptr, POLAR, nullptr},
         {"r_noise_octaves", "Radius Octaves", "Options", Kind::Integer, 1, 1, 8, nullptr, POLAR, nullptr},
         {"r_spikyness", "Spikyness", "Options", Kind::Number, 1, 0.1, 8, nullptr, POLAR, nullptr},
+        // (a polar flare or texture the node's Rays settings act on too: rays_p)
+        {"rays_p", "Rays Settings", "Options", Kind::Bool, 0, 0, 1, nullptr, RAYS_P, nullptr},
         // Options: rays
         {"ray_number", "Ray Number", "Options", Kind::Integer, 4, 0, 128, nullptr, RAYS, nullptr},
         {"jitter_angles", "Jitter Angles", "Options", Kind::Number, 0, 0, 1, nullptr, RAYS, nullptr},
