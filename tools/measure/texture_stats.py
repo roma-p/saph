@@ -6,9 +6,11 @@
 #   python3 tools/measure/texture_stats.py <Effect.json> [image name ...]
 #       prints the statistics of the images of ~/millsaph_measure/presets/<Effect>.json
 #
-# As a module: measure(image) -> {"aspect", "centres", "ellipse", "profile", "detail", "chroma",
-# "specks"} (or None), image a lens's {"xdim", "ydim", "elnum", "pixels"} (8 bits, base64, row
-# 0 at the top), read as the lens reads it (bytes / 255).
+# As a module: measure(image[, shown]) -> {"aspect", "centres", "ellipse", "profile", "detail",
+# "chroma", "specks"} (or None), image a lens's {"xdim", "ydim", "elnum", "pixels"} (8 bits,
+# base64, row 0 at the top), read as the lens reads it (bytes / 255); shown < 1: for an element
+# showing the disc of that radius alone (image_scale_size 1 / shown), the detail, chroma and
+# specks measured there (the shape still from all of it).
 #
 # Coordinates q: the image's centre at 0, y up, 1 = half its shorter side (the disc inscribed
 # in its centred square: what an element shows at image_scale_size 1).
@@ -33,6 +35,9 @@
 #            2 a gaussian, larger sharper), how much they point at the centre (0..1), their share
 #            of the light, their peak, each channel's offset across (in widths) and along (in
 #            lengths): the colour fringes, their colour (largest channel 1)]
+#   shard_list  each of those shards and of the stubbier pieces (2 to 3 widths long), the most
+#            light first, at most 8: [x, y, angle (degrees, its axis pointing away from the centre), length, width,
+#            peak], so that they lie where the image has them
 import base64
 import json
 import math
@@ -44,6 +49,7 @@ import numpy as np
 PROFILE_BINS = 32
 PROFILE_REACH = 1.6
 SHARD_WIDTH = 0.2  # the widest a shard is (q): wider pieces are smears, left to the profile
+SHARD_LISTED = 2.0  # the least length / width of a piece listed (3 in the statistics)
 LUMA = np.array([0.2126, 0.7152, 0.0722])
 SIDE = 256  # the shorter side the statistics are measured at
 
@@ -203,10 +209,12 @@ def _circular(angles, weights):
 
 
 def _shards(a, l, qx, qy, half):
-    """The sharp thin elongated bright pieces of an image (a coloured streak photo), as statistics:
-    [count, distance mean, sd, angle mean, sd (degrees), length mean, sd, width, sharpness,
-    aligned, share, peak, separation across (3, in widths), along (3, in lengths), colour (3)];
-    None when such pieces do not hold most of the image's light."""
+    """The sharp thin elongated bright pieces of an image (a coloured streak photo): each one
+    [x, y, angle (degrees, pointing away from the centre), length, width, peak] one after the
+    other, and their statistics [count, distance mean, sd, angle mean, sd (degrees), length
+    mean, sd, width, sharpness, aligned, share, peak, separation across (3, in widths), along
+    (3, in lengths), colour (3)]; None when such pieces do not hold most of the image's
+    light."""
     top = np.percentile(l, 99.9)
     if top <= 0:
         return None
@@ -229,8 +237,9 @@ def _shards(a, l, qx, qy, half):
         bx, by = -ay, ax
         length = math.sqrt(12 * max(vals[1], 1e-12))
         width = 2.355 * math.sqrt(max(vals[0], 1e-12))
-        if length < 3 * width or length < 4.0 / half or width > SHARD_WIDTH:
+        if length < SHARD_LISTED * width or length < 4.0 / half or width > SHARD_WIDTH:
             continue
+        stubby = length < 3 * width  # (listed only, not in the statistics)
         # the profile across, near the middle: widths at half and a tenth of its peak
         tx, ty = qx - cx, qy - cy
         along, across = tx * ax + ty * ay, tx * bx + ty * by
@@ -253,9 +262,12 @@ def _shards(a, l, qx, qy, half):
             col.append(v.mean())
         dist = math.hypot(cx, cy)
         aligned = abs((cx * ax + cy * ay) / dist) if dist > 0.1 else 1.0
-        found.append(dict(e=sw, dist=dist, angle=math.degrees(math.atan2(ay, ax)) % 180,
+        found.append(dict(e=sw, x=cx, y=cy, turn=math.degrees(math.atan2(ay, ax)) % 360,
+                          dist=dist, angle=math.degrees(math.atan2(ay, ax)) % 180,
                           length=length, width=width, ratio=ratio, aligned=aligned,
-                          peak=w.max(), sep=sep, alg=alg, col=col))
+                          peak=w.max(), sep=sep, alg=alg, col=col, stubby=stubby))
+    every = sorted(found, key=lambda f: -f["e"])[:8]
+    found = [f for f in found if not f["stubby"]]
     if not found:
         return None
     energy = np.array([f["e"] for f in found])
@@ -273,7 +285,9 @@ def _shards(a, l, qx, qy, half):
     sharp = math.log(math.log(10) / math.log(2)) / math.log(max(ratio, 1.05))
     col = np.sum(wts[:, None] * np.array([f["col"] for f in found]), 0)
     col = col / max(col.max(), 1e-9)
-    return [len(found), avg("dist"), sd("dist"), am, asd, avg("length"), sd("length"),
+    listed = [v for f in every for v in (f["x"], f["y"], f["turn"], f["length"], f["width"],
+                                         f["peak"])]
+    return listed, [len(found), avg("dist"), sd("dist"), am, asd, avg("length"), sd("length"),
             avg("width"), float(np.clip(sharp, 1.0, 8.0)), avg("aligned"), float(share),
             avg("peak")] + [float(np.sum(wts * np.array([f["sep"][c] for f in found])))
                             for c in range(3)] + \
@@ -284,11 +298,40 @@ def _shards(a, l, qx, qy, half):
 _CACHE = {}
 
 
-def measure(image):
-    key = (image.get("xdim"), image.get("ydim"), image.get("elnum"), hash(str(image.get("pixels"))))
+def measure(image, shown=1.0):
+    key = (image.get("xdim"), image.get("ydim"), image.get("elnum"), hash(str(image.get("pixels"))),
+           shown)
     if key not in _CACHE:
-        _CACHE[key] = _measure(image)
+        _CACHE[key] = _measure(image) if shown >= 1.0 else _measure_shown(image, shown)
     return _CACHE[key]
+
+
+def _measure_shown(image, shown):
+    # An element showing the disc of radius `shown` (q) alone: the image's shape (centres,
+    # ellipse, profile, shards) from all of it, the rest (the detail, colour noise, specks) from
+    # the centred square around that disc, in the whole image's units (q).
+    out = measure(image)
+    a = decode(image)
+    if out is None or a is None:
+        return out
+    h, w = a.shape[:2]
+    half = min(h, w) / 2.0 * shown
+    y0, x0 = max(int(round(h / 2.0 - half)), 0), max(int(round(w / 2.0 - half)), 0)
+    side = max(int(round(2 * half)), 8)
+    crop = a[y0:y0 + side, x0:x0 + side]
+    pixels = (np.clip(crop, 0, 1) * 255 + 0.5).astype(np.uint8)
+    inner = _measure({"xdim": crop.shape[1], "ydim": crop.shape[0], "elnum": 3,
+                      "pixels": base64.b64encode(pixels.tobytes()).decode()})
+    if inner is None:
+        return out
+    out = dict(out)
+    detail = list(inner["detail"])
+    detail[1] = round(detail[1] / shown, 3)  # (cycles per unit q of the whole image)
+    out["detail"] = detail
+    out["chroma"] = inner["chroma"]
+    density, size = inner["specks"]
+    out["specks"] = [round(density / (shown * shown), 2), round(size * shown, 4)]
+    return out
 
 
 def _measure(image):
@@ -352,7 +395,8 @@ def _measure(image):
         "specks": [r(density, 2), r(size)],
     }
     if shards:
-        out["shards"] = [r(v) for v in shards]
+        out["shards"] = [r(v) for v in shards[1]]
+        out["shard_list"] = [r(v) for v in shards[0]]
     return out
 
 

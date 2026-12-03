@@ -64,10 +64,12 @@ POINTS = {"center", "circle_center", "hotspot", "pivot"}
 # A style's or lens's images (textures, photographs) are not taken: each element's image becomes
 # one of MillSaph's generated textures (lensflare_style.c): "measured" from the image's
 # statistics (texture_stats.py: colours over an elliptical radius, the detail's spectrum,
-# streaks, contrast, colour, specks; no pixel kept), but irises (MillSaph's polygon of blades)
-# and the smooth colour fields ("grad" images, mostly shown over the whole frame: a plain field
-# of their mean colour). Its seed from the image's name, so that one image is one texture.
-TEXTURES = [("iris", "iris"), ("grad", "field")]
+# streaks, contrast, colour, specks, a streak photo's shards one by one: place, turn, length,
+# width, peak; no pixel kept; the "iris" photographs too: smooth soft polygons, no streaks, the
+# polygon itself the element's), but the smooth colour fields ("grad" images, mostly shown over
+# the whole frame: a plain field of their mean colour). Its seed from the image's name, so that
+# one image is one texture.
+TEXTURES = [("grad", "field")]
 
 
 def texture(image, shown=1.0):
@@ -85,7 +87,10 @@ def texture(image, shown=1.0):
         if shape:
             out["aspect"], out["edges"] = shape
     if kind == "measured":
-        stats = texture_stats.measure(image)
+        # (the detail as the element shows it, measured in the disc it shows: Reflective's
+        # swirls show a caustic photograph's centre at image_scale_size 2, its whole detail
+        # made holes in their arcs, its shown disc's passes every look criterion)
+        stats = texture_stats.measure(image, round(min(max(shown, 0.05), 1.0), 4))
         if stats is None:
             out["generate"] = "dirt"
         else:

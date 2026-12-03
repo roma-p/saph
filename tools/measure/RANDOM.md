@@ -16,6 +16,7 @@ Everything here is about **Lens Flare**. Glare keeps MillSaph's own draws.
 | Angular noises: draws | one sequence, index law exact | 1 table (D) | `src/effects/lensflare_noise_draws.c` |
 | Boil layers | blend law exact | ~1,000 tables | same |
 | Irregular polygons, rays' streaks | not recovered | none | MillSaph's own (statistics matched) |
+| Streak photos' shards | not draws: the lens's images | each shard's place, turn, size | `texture_stats.py` `shard_list` |
 
 The draws' generator itself was not identified (see "Generator hunt"), which is why the draws
 are tables.
@@ -83,7 +84,8 @@ APIs.
 - Past a table's count, or in a layer not measured, MillSaph's own uniform draws take over
   (`glare_elements.h` `noise_draw`). This is where the remaining mismatches come from.
 - Coverage: octave 0 for |lx| <= ~10, |ly| <= ~6 (96 % of the presets' weight over the
-  whole frame), octave 1 ~90 %, octave 2 partly. Octave-0 tables near the centre are long
+  whole frame), octave 1 ~90 %, octave 2 partly, octave 3 near the centre and along the
+  presets' boils at the browser pictures' hotspot (lx -13..-2, ly 1..7). Octave-0 tables near the centre are long
   (8,284 draws for lx -3..3, |ly| <= 2; 2,524 for |lx| 3..8), for high-frequency boiling
   elements (they_came_at_night, canon_sumire).
 
