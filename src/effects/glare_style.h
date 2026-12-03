@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <stdint.h>
+
 #include "common/json.h"
 #include "halide/glare_layout.h"
 
@@ -64,3 +66,8 @@ int ms_glare_style(const char *text, MsJson *nodes, int max_nodes, const MsGlare
 // `out` (as GLARE_TEX_START counts them; RGB, grey repeated); the generated ones are left to
 // the caller (`textures`' entries of kind >= 0).
 void ms_lens_texels(const MsJson *nodes, const MsLensTextures *textures, float *out);
+
+// Lens Flare's angular noises: the reference's measured draws, MS_NOISE_WORDS words as
+// halide/lensflare_noise_layout.h lays them out (lensflare_noise_draws.c), an input of the
+// ms_lensflare_draw kernel.
+extern const uint32_t ms_lens_noise_draws[];

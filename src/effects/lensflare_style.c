@@ -192,11 +192,13 @@ void ms_lens_shift_edge(const GlareBuilder *b, int e, float *row, double stop, d
 }
 
 // The polar flares' noises (glare_elements.h polar_noises): 2 floor(1.75 x frequency) cells
-// across the sector, each with a draw (lensflare_noise_draws.h) slid by the whole seed, a quadratic
+// across the sector, each with a draw (lensflare_noise_draws.c) slid by the whole seed, a quadratic
 // B-spline of them; octaves of twice the cells, weights 0.5^k (summing to 1), at most
 // NOISE_OCTAVES. Under one cell (frequency < 4 / 7), a constant by the seed and the octave:
-// FLAT_DRAWS (radius noise, noise_brightness) for seeds 0 .. FLAT_SEEDS - 1 and octaves 0 .. 3,
-// MillSaph's own draws past them.
+// octave 0 the spline read at its start (the kernel: draws seed - 1 and seed, boiling like the
+// controls), the others FLAT_DRAWS (radius noise, noise_brightness; measured on stills, its
+// octave 0 kept for reference) for seeds 0 .. FLAT_SEEDS - 1 and octaves 1 .. 3, MillSaph's own
+// draws past them.
 #define NOISE_OCTAVES 8
 #define FLAT_SEEDS 21
 static const float FLAT_DRAWS[2][4][FLAT_SEEDS] = {
@@ -217,9 +219,9 @@ static const float FLAT_DRAWS[2][4][FLAT_SEEDS] = {
      {0.746f, 0.657f, 0.611f, 0.714f, 0.849f, 0.535f, 0.454f, 0.671f, 0.420f, 0.424f, 0.408f,
       0.413f, 0.667f, 0.826f, 0.517f, 0.136f, 0.183f, 0.153f, 0.028f, 0.057f, 0.455f}}};
 
-// A noise's cells (octave 0), whole seed, octaves and constant (when it has no cell) into the
-// row's fields from `cells` on (GLARE_*_CELLS, SEED, FLAT; OCTAVES apart); `which` 0 the
-// radius noise, 1 noise_brightness.
+// A noise's cells (octave 0), whole seed, octaves and constant (when it has no cell: the part
+// of the octaves from 1, the kernel adds octave 0's) into the row's fields from `cells` on
+// (GLARE_*_CELLS, SEED, FLAT; OCTAVES apart); `which` 0 the radius noise, 1 noise_brightness.
 static void noise_fields(const GlareBuilder *b, int e, int which, const char *freq_key,
                          const char *octaves_key, float *cells, float *seed_out, float *octaves_out,
                          float *flat) {
@@ -235,7 +237,7 @@ static void noise_fields(const GlareBuilder *b, int e, int which, const char *fr
         const double draw = seed >= 0.0 && seed < FLAT_SEEDS && k < 4
                                 ? FLAT_DRAWS[which][k][s]
                                 : random01(seed, 7919 + which, k);
-        sum += pow(0.5, k) * draw;
+        sum += k > 0 ? pow(0.5, k) * draw : 0.0;
         total += pow(0.5, k);
     }
     *flat = (float)(sum / total);

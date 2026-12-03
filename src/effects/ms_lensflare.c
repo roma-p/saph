@@ -31,6 +31,7 @@
 #include "effects/input.h"
 #include "effects/pixels.h"
 #include "engine/engine.h"
+#include "halide/lensflare_noise_layout.h"
 #include "lensflare_presets.h" // (generated from presets/lensflare)
 
 // Inputs: clip, label in the host, value where there is no image, optional, mask.
@@ -364,7 +365,8 @@ static const MsParam params[] = {
 
 // One render: images and settings of the kernels.
 typedef struct {
-    MsImage *source, *occluder, *rows, *noise_rows, *texels, *visible, *flare, *glowed, *output;
+    MsImage *source, *occluder, *rows, *noise_rows, *texels, *draws, *visible, *flare, *glowed,
+        *output;
     int from, invert, count, blur, combine, tint;
     int sizes[GLARE_DRAW_LISTS]; // the rows drawn, by how (GLARE_DRAW_*): list k's size
     int spot[2], square;         // the occlusion's square: its centre pixel, its half side
@@ -399,7 +401,8 @@ static int run(MsApi api, void *user) {
                       MS_IMAGE("noise_rows", j->noise_rows), MS_INT("plain", j->sizes[0]),
                       MS_INT("shadowed", j->sizes[1]), MS_INT("special", j->sizes[2]),
                       MS_INT("special_shadowed", j->sizes[3]), MS_IMAGE("texels", j->texels),
-                      MS_IMAGE("visible", j->visible), MS_INT("count", j->count > 0 ? j->count : 1),
+                      MS_IMAGE("noise_draws", j->draws), MS_IMAGE("visible", j->visible),
+                      MS_INT("count", j->count > 0 ? j->count : 1),
                       MS_INT("samples", profile_samples(j->count)),
                       MS_FLOAT("amp", j->atmosphere.amp), MS_FLOAT("freq", j->atmosphere.freq),
                       MS_FLOAT("persistence", j->atmosphere.persistence),
@@ -848,13 +851,14 @@ static int draw(const MsRender *r, Job *j, float (*rows)[GLARE_FIELDS],
         return ms_out_of_memory(r);
     ms_parts(block, floats, ARRAY_SIZE(floats), part);
     float visible[4] = {1, 1, 1, 1};
-    MsImage source, occluder, rows_image, noise_image, texels_image, visible_image, flare_image,
-        glowed_image, output;
+    MsImage source, occluder, rows_image, noise_image, texels_image, draws_image, visible_image,
+        flare_image, glowed_image, output;
     ms_input_image(&source, r, SOURCE);
     ms_image(&rows_image, &rows[0][0], GLARE_FIELDS, GLARE_FIELDS, GLARE_MAX_ROWS, 1);
     ms_image(&noise_image, &noise_rows[0][0], GLARE_FIELDS, GLARE_FIELDS, GLARE_MAX_ELEMENTS, 1);
     ms_image(&texels_image, texels, GLARE_TEXEL_ROW, GLARE_TEXEL_ROW,
              texel_rows > 0 ? texel_rows : 1, 1);
+    ms_image_uint(&draws_image, ms_lens_noise_draws, MS_NOISE_WORDS, MS_NOISE_WORDS, 1);
     ms_image(&visible_image, visible, 4, 1, 1, 4);
     ms_image(&flare_image, part[0], (ptrdiff_t)w * 4, w, h, 4);
     if (glow)
@@ -867,13 +871,15 @@ static int draw(const MsRender *r, Job *j, float (*rows)[GLARE_FIELDS],
     j->rows = &rows_image;
     j->noise_rows = &noise_image;
     j->texels = &texels_image;
+    j->draws = &draws_image;
     j->visible = &visible_image;
     j->flare = &flare_image;
     j->glowed = glow ? &glowed_image : NULL;
     j->output = &output;
     // Inputs uploaded to the GPU: the Source, the style's rows and noise rows, the lens's
-    // texels, the Occlusion input.
-    MsImage *const inputs[] = {&source, &rows_image, &noise_image, &texels_image, j->occluder};
+    // texels, the measured draws, the Occlusion input.
+    MsImage *const inputs[] = {&source,       &rows_image,  &noise_image,
+                               &texels_image, &draws_image, j->occluder};
     MsImage *const between[] = {&visible_image, &flare_image, j->glowed};
     const int ok = ms_run(run, j, inputs, ARRAY_SIZE(inputs), between, ARRAY_SIZE(between), &output,
                           r->info, r->err, r->err_size);

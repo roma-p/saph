@@ -118,6 +118,9 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
     Input<int> plain{"plain"}, shadowed_count{"shadowed"}, special_count{"special"},
         both{"special_shadowed"};
     Input<Buffer<float, 2>> texels{"texels"}; // the images' (glare_layout.h GLARE_TEXEL_ROW)
+    // The reference's measured draws for the angular noises (lensflare_noise_layout.h's
+    // MS_NOISE_WORDS words, src/effects/lensflare_noise_draws.c), one row
+    Input<Buffer<uint32_t, 2>> noise_draws{"noise_draws"};
     Input<Buffer<float, 3>> visible{"visible"}; // ms_lensflare_occlusion's value
     // The rows in use (the lists, then the shadows' rows), and the samples of each one's
     // profile in the table
@@ -187,9 +190,14 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
         shadowed(x, y, c, e) = element(x, y, c, e) * mask;
         // The noises around each noisy element (glare_elements.h), one slot per noise row.
         ms_glare::PolarNoises pn;
+        Func words("noise_words");
+        {
+            Var n("n");
+            words(n) = noise_draws(clamp(n, 0, MS_NOISE_WORDS - 1), 0);
+        }
         ms_glare::polar_noises(pn, noise_field, [&](Expr el) {
             return cast<int>(field(GLARE_NOISE_SLOT, el));
-        }, true);
+        }, true, words);
         const int ANGLES = ms_glare::NOISE_ANGLES;
         Var i = pn.i, which = pn.which;
         Func thresholded = pn.thresholded, noises = pn.noises;
@@ -292,6 +300,7 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
         flare(x, y, c) = select(c < 3, sum_of(x, y, min(c, 2)) * visible(0, 0, 0), 0.0f);
 
         texels.dim(0).set_bounds(0, GLARE_TEXEL_ROW);
+        noise_draws.dim(0).set_bounds(0, MS_NOISE_WORDS).dim(1).set_bounds(0, 1);
         rows.dim(0).set_bounds(0, GLARE_FIELDS);
         rows.dim(1).set_bounds(0, GLARE_MAX_ROWS);
         noise_rows.dim(0).set_bounds(0, GLARE_FIELDS);

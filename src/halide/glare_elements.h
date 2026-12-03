@@ -8,7 +8,7 @@
 #include "Halide.h"
 #include "glare_layout.h"
 #include "lensflare_draws.h"
-#include "lensflare_noise_draws.h"
+#include "lensflare_noise_layout.h"
 #include "noise.h"
 
 namespace ms_glare {
@@ -58,10 +58,12 @@ using Angular = std::function<Expr(int, Expr, Expr, Expr)>;
 // `angular` reads them for an element, its slot `slot_of(element)`, linearly between the
 // places; noises, thresholded and (lens) sums to schedule.
 //  - lens (Lens Flare): a periodic quadratic B-spline across the sector of the draws of CELLS
-//    cells (cell p's draw p + the seed, lensflare_noise_draws.h, centred on the cell); octave k
+//    cells (cell p's draw p + the seed, lensflare_noise_draws.c, centred on the cell); octave k
 //    2^k x the cells, 0.5^k x the weight (the weights summing to 1), its own draws;
 //    noise_brightness's draws read between their layers (the boil: GLARE_NB_ZX, ZY, x 2^k,
-//    bilinear); no cell: the constant FLAT. Places across the sector; blur_theta_map a
+//    bilinear); no cell: octave 0 the spline read at its start (draws seed - 1 and seed,
+//    between the layers likewise), the others the constant FLAT (their part). Places across
+//    the sector; blur_theta_map a
 //    triangle of half-width 0.21 x it (two boxes, from running sums).
 //  - else (Glare): MillSaph's fbm read around a circle of radius CELLS at SEED, FLAT x it +
 //    its mean; places a turn from -pi; blur_theta_map NOISE_TAPS places averaged.
@@ -74,43 +76,40 @@ struct PolarNoises {
 };
 
 // The draw n of a noise (which 0: radius, 1: brightness), octave k, boil layer (lx, ly).
-// (`index`: (field 0 start / 1 count, lx - LX0, ly - LY0, which x OCTAVES + octave), from
-// ms_noise_draws::INDEX)
+// (`index`: (field 0 draw 0's place / 1 count / 2 first draw, lx - LX0, ly - LY0, which x
+// OCTAVES + octave), from lensflare_noise_layout.h's index)
 inline Expr noise_draw(const Func &table, const Func &index, Expr which, Expr k, Expr lx, Expr ly,
                        Expr n) {
-    using namespace ms_noise_draws;
+    const int OCTAVES = MS_NOISE_OCTAVES, LX0 = MS_NOISE_LX0, NX = MS_NOISE_NX;
+    const int LY0 = MS_NOISE_LY0, NY = MS_NOISE_NY, COUNT = MS_NOISE_COUNT;
     Expr x = lx - LX0, y = ly - LY0;
     Expr inside = x >= 0 && x < NX && y >= 0 && y < NY && k < OCTAVES;
     Expr slot = which * OCTAVES + min(k, OCTAVES - 1);
     Expr cx = clamp(x, 0, NX - 1), cy = clamp(y, 0, NY - 1);
     Expr start = index(0, cx, cy, slot), count = select(inside, index(1, cx, cy, slot), 0);
+    Expr first = index(2, cx, cy, slot);
     Expr own = ms_noise::uniform(ms_noise::hash3(n, which * 64 + k, lx * 4096 + ly + 1234567));
-    return select(n >= 0 && n < count, table(clamp(start + n, 0, COUNT - 1)), own);
+    return select(n >= first && n < count, table(clamp(start + n, 0, COUNT - 1)), own);
 }
 
+// lens: Lens Flare's, reading the reference's measured draws from `words`
+// (lensflare_noise_layout.h's 32-bit words, an input of the kernel).
 inline void polar_noises(PolarNoises &p, const Field &nf, std::function<Expr(Expr)> slot_of,
-                         bool lens) {
+                         bool lens, Func words = Func()) {
     const int ANGLES = NOISE_ANGLES, TAPS = NOISE_TAPS;
     Var i = p.i, e = p.e, which = p.which;
     auto field_of = [&](int rn, int nb) { return select(which == 0, nf(rn, e), nf(nb, e)); };
     Expr cells = field_of(GLARE_RN_CELLS, GLARE_NB_CELLS);
     Expr octaves = clamp(cast<int>(field_of(GLARE_RN_OCTAVES, GLARE_NB_OCTAVES)), 1, NOISE_OCTAVES);
     if (lens) {
-        using namespace ms_noise_draws;
-        Buffer<float> all(COUNT, "lensflare_noise_draws");
-        for (int n = 0; n < COUNT; ++n)
-            all(n) = ALL[n] * (1.0f / 65535.0f);
-        Buffer<int> where(2, NX, NY, 2 * OCTAVES, "lensflare_noise_index");
-        for (int w = 0; w < 2; ++w)
-            for (int k = 0; k < OCTAVES; ++k)
-                for (int y = 0; y < NY; ++y)
-                    for (int x = 0; x < NX; ++x)
-                        for (int f = 0; f < 2; ++f)
-                            where(f, x, y, w * OCTAVES + k) = INDEX[w][k][y][x][f];
         {
             Var n("n"), f("f"), ix("ix"), iy("iy"), is("is");
-            p.draws(n) = all(n);
-            p.index(f, ix, iy, is) = where(f, ix, iy, is);
+            // (draw n: the low or high half of word INDEX_WORDS + n / 2)
+            Expr half = (words(MS_NOISE_INDEX_WORDS + n / 2) >> cast<uint32_t>(16 * (n % 2))) &
+                        cast<uint32_t>(0xffff);
+            p.draws(n) = cast<float>(half) * (1.0f / 65535.0f);
+            p.index(f, ix, iy, is) = cast<int>(
+                reinterpret<int32_t>(words(f + 3 * (ix + MS_NOISE_NX * (iy + MS_NOISE_NY * is)))));
         }
         Expr u = (cast<float>(i) + 0.5f) / ANGLES;
         Expr seed = cast<int>(field_of(GLARE_RN_SEED, GLARE_NB_SEED));
@@ -139,8 +138,22 @@ inline void polar_noises(PolarNoises &p, const Field &nf, std::function<Expr(Exp
                       (0.5f + t - t * t) * control(j + 1) + 0.5f * t * t * control(j + 2);
         // (weights 0.5^o / (2 (1 - 0.5^octaves)))
         Expr weight = pow(0.5f, cast<float>(o)) / (2.0f * (1.0f - pow(0.5f, cast<float>(octaves))));
-        p.raw(i, e, which) = select(cells < 1.0f, field_of(GLARE_RN_FLAT, GLARE_NB_FLAT),
-                                    sum(weight * spline, "noise_octave_sum"));
+        // No cell: octave 0 the spline read at its start, (draw seed - 1 + draw seed) / 2,
+        // between the layers like the controls; the other octaves' part in FLAT
+        Expr bz_x = select(which == 1, nf(GLARE_NB_ZX, e), 0.0f);
+        Expr bz_y = select(which == 1, nf(GLARE_NB_ZY, e), 0.0f);
+        Expr bx = cast<int>(floor(bz_x)), by = cast<int>(floor(bz_y));
+        Expr gx = bz_x - floor(bz_x), gy = bz_y - floor(bz_y);
+        auto start_at = [&](int ax, int ay) {
+            return 0.5f * (noise_draw(p.draws, p.index, which, 0, bx + ax, by + ay, seed - 1) +
+                           noise_draw(p.draws, p.index, which, 0, bx + ax, by + ay, seed));
+        };
+        Expr flat0 = (start_at(0, 0) * (1.0f - gx) + start_at(1, 0) * gx) * (1.0f - gy) +
+                     (start_at(0, 1) * (1.0f - gx) + start_at(1, 1) * gx) * gy;
+        Expr weight0 = 1.0f / (2.0f * (1.0f - pow(0.5f, cast<float>(octaves))));
+        p.raw(i, e, which) =
+            select(cells < 1.0f, field_of(GLARE_RN_FLAT, GLARE_NB_FLAT) + weight0 * flat0,
+                   sum(weight * spline, "noise_octave_sum"));
     } else {
         Expr at = -PI + (cast<float>(i) + 0.5f) * (2.0f * PI / ANGLES);
         auto around = [&](int rho, int seed, int octs, int scale, float mean, float shift) {
