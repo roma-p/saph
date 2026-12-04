@@ -122,6 +122,14 @@ static double get(const Ctx *c, const char *name, double def) {
     return v;
 }
 
+// Whether the parameter has keys. (Hosts may leave out the suite's optional functions: they
+// are checked before each call here.)
+static int has_keys(OfxParamHandle param) {
+    unsigned int keys = 0;
+    return ms_param->paramGetNumKeys && ms_param->paramGetNumKeys(param, &keys) == kOfxStatOK &&
+           keys > 0;
+}
+
 // Sets a value at the time (a key where the parameter has some), within its limits.
 static void set(const Ctx *c, const char *name, double v) {
     const MsParam *p = name ? param_info(c->e, name) : NULL;
@@ -138,9 +146,7 @@ static void set(const Ctx *c, const char *name, double v) {
         v /= c->extent[0];
     else if (p->type == MS_PARAM_HEIGHT && c->extent[1] > 0.0)
         v /= c->extent[1];
-    unsigned int keys = 0;
-    ms_param->paramGetNumKeys(param, &keys);
-    if (keys > 0)
+    if (has_keys(param))
         ms_param->paramSetValueAtTime(param, c->time, v);
     else
         ms_param->paramSetValue(param, v);
@@ -153,11 +159,9 @@ static int get_point(const Ctx *c, const char *name, double xy[2]) {
 
 static void set_point(const Ctx *c, const char *name, const double xy[2]) {
     OfxParamHandle param = param_handle(c, name);
-    unsigned int keys = 0;
     if (!param)
         return;
-    ms_param->paramGetNumKeys(param, &keys);
-    if (keys > 0)
+    if (has_keys(param))
         ms_param->paramSetValueAtTime(param, c->time, xy[0], xy[1]);
     else
         ms_param->paramSetValue(param, xy[0], xy[1]);
@@ -448,10 +452,20 @@ static struct {
     int hover;    // the shape under the pen (-1: none)
     int dragging; // 1 while a shape is dragged (the `hover` one)
     int part;
-    double pen[2]; // where the drag started
-    Shape start;   // the shape then
-    double value;  // the value it edits then
+    double pen[2];            // where the drag started
+    Shape start;              // the shape then
+    double value;             // the value it edits then
+    OfxParamSetHandle params; // the instance's parameters, their changes one edit (paramEditBegin)
 } state = {.effect = NULL, .hover = -1};
+
+// The drag over: its edit closed, whatever ends it (pen up, focus lost, instance gone), as an
+// edit left open can hold the host's renders and undo.
+static void drag_end(void) {
+    if (state.dragging && state.params && ms_param->paramEditEnd)
+        ms_param->paramEditEnd(state.params);
+    state.dragging = 0;
+    state.params = NULL;
+}
 
 static int lit_shape(OfxImageEffectHandle effect) {
     return state.effect == effect ? state.hover : -1;
@@ -488,7 +502,7 @@ static OfxStatus draw_overlay(const MsEffect *e, OfxPropertySetHandle in_args) {
 }
 
 static void redraw(const void *handle) {
-    if (ms_interact && handle)
+    if (ms_interact && ms_interact->interactRedraw && handle)
         ms_interact->interactRedraw((OfxInteractHandle)handle);
 }
 
@@ -603,14 +617,14 @@ static OfxStatus pen(const MsEffect *e, const void *handle, const char *action,
         state.pen[1] = at[1];
         shape_at(&c, o, &state.start);
         state.value = edited_value(&c, o);
-        ms_param->paramEditBegin(c.params, "Drag");
+        state.params = c.params;
+        if (ms_param->paramEditBegin)
+            ms_param->paramEditBegin(c.params, "Drag");
         return kOfxStatOK;
     }
     drag_to(&c, &e->overlay[state.hover], at);
-    if (up) {
-        ms_param->paramEditEnd(c.params);
-        state.dragging = 0;
-    }
+    if (up || down) // (down: the host lost the last pen up)
+        drag_end();
     redraw(handle);
     return kOfxStatOK;
 }
@@ -623,9 +637,9 @@ OfxStatus ms_overlay_main(const MsEffect *e, const char *action, const void *han
     if (strcmp(action, kOfxActionDescribe) == 0 || strcmp(action, kOfxActionCreateInstance) == 0)
         return kOfxStatOK;
     if (strcmp(action, kOfxActionDestroyInstance) == 0) {
+        drag_end();
         state.effect = NULL;
         state.hover = -1;
-        state.dragging = 0;
         return kOfxStatOK;
     }
     if (strcmp(action, kOfxInteractActionDraw) == 0)
@@ -634,7 +648,8 @@ OfxStatus ms_overlay_main(const MsEffect *e, const char *action, const void *han
         strcmp(action, kOfxInteractActionPenMotion) == 0 ||
         strcmp(action, kOfxInteractActionPenUp) == 0)
         return pen(e, handle, action, in_args);
-    if (strcmp(action, kOfxInteractActionLoseFocus) == 0 && !state.dragging && state.hover >= 0) {
+    if (strcmp(action, kOfxInteractActionLoseFocus) == 0 && (state.dragging || state.hover >= 0)) {
+        drag_end();
         state.hover = -1;
         redraw(handle);
     }

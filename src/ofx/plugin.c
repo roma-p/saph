@@ -5,8 +5,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "common/clock.h"
 #include "common/defines.h"
 #include "common/effect.h"
+#include "common/log.h"
 #include "common/preset.h"
 #include "engine/engine.h"
 #include "ofx/host.h"
@@ -44,12 +46,11 @@ static OfxStatus describe(const MsEffect *e, OfxImageEffectHandle effect) {
                                         (void *)ms_overlay_entry(i));
 
     // Settings that change whether the result varies over time: the host asks again
-    // (clip_preferences) when one changes.
-    for (int i = 0, n = 0; e->varying && i < e->param_count; ++i)
-        if (!ms_param_part(e->params[i].type) && e->params[i].type != MS_PARAM_BUTTON &&
-            e->params[i].type != MS_PARAM_TEXT)
-            ms_prop->propSetString(props, kOfxImageEffectPropClipPreferencesSlaveParam, n++,
-                                   e->params[i].name);
+    // (clip_preferences) when one changes. Only those: each change of one costs the host a new
+    // negotiation of the clips besides the render.
+    for (int i = 0; e->varying && e->varying_params && e->varying_params[i]; ++i)
+        ms_prop->propSetString(props, kOfxImageEffectPropClipPreferencesSlaveParam, i,
+                               e->varying_params[i]);
 
     // Whole frames, no tiling.
     ms_prop->propSetInt(props, kOfxImageEffectPropSupportsTiles, 0, 0);
@@ -498,8 +499,8 @@ static OfxStatus clip_preferences(const MsEffect *e, OfxImageEffectHandle effect
     return kOfxStatOK;
 }
 
-static OfxStatus main_entry(const MsEffect *e, const char *action, const void *handle,
-                            OfxPropertySetHandle in_args, OfxPropertySetHandle out_args) {
+static OfxStatus action_entry(const MsEffect *e, const char *action, const void *handle,
+                              OfxPropertySetHandle in_args, OfxPropertySetHandle out_args) {
     OfxImageEffectHandle effect = (OfxImageEffectHandle)handle;
     if (strcmp(action, kOfxActionLoad) == 0)
         return ms_load();
@@ -522,6 +523,32 @@ static OfxStatus main_entry(const MsEffect *e, const char *action, const void *h
     return kOfxStatReplyDefault;
 }
 
+// A call that takes long is logged (SLOW_ACTION ms; renders: see image.c), with its overlay's:
+// what holds a host, from the studio's logs.
+#define SLOW_ACTION 250.0
+static void log_slow(const MsEffect *e, const char *action, double start) {
+    const double took = ms_clock() - start;
+    if (took > SLOW_ACTION)
+        ms_log("%s: %s took %.0f ms", e->label, action, took);
+}
+
+static OfxStatus main_entry(const MsEffect *e, const char *action, const void *handle,
+                            OfxPropertySetHandle in_args, OfxPropertySetHandle out_args) {
+    const double start = ms_clock();
+    const OfxStatus status = action_entry(e, action, handle, in_args, out_args);
+    if (strcmp(action, kOfxImageEffectActionRender) != 0)
+        log_slow(e, action, start);
+    return status;
+}
+
+static OfxStatus overlay_entry(const MsEffect *e, const char *action, const void *handle,
+                               OfxPropertySetHandle in_args, OfxPropertySetHandle out_args) {
+    const double start = ms_clock();
+    const OfxStatus status = ms_overlay_main(e, action, handle, in_args, out_args);
+    log_slow(e, action, start);
+    return status;
+}
+
 // OFX does not tell the entry point which plugin is called, so each plugin gets its own
 // entry point (and its overlay's), which only passes its effect on: one per effect, in the
 // order of ms_effects (effects/effects.c: MS_Test, then effects/list.def).
@@ -532,7 +559,7 @@ static OfxStatus main_entry(const MsEffect *e, const char *action, const void *h
     }                                                                                              \
     static OfxStatus overlay_##name(const char *action, const void *handle,                        \
                                     OfxPropertySetHandle in_args, OfxPropertySetHandle out_args) { \
-        return ms_overlay_main(&ms_##name##_effect, action, handle, in_args, out_args);            \
+        return overlay_entry(&ms_##name##_effect, action, handle, in_args, out_args);              \
     }
 ENTRIES(test)
 #define MS_EFFECT(Name, name, pipl_id, varies) ENTRIES(name)

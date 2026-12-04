@@ -148,7 +148,10 @@ static const MsParam params[] = {
               .hint = "The flare's elements, as JSON text: {\"elements\": [...]}, each a blob, "
                       "spot, ring, rays, polar_flare or fancy_spot at `center` along the axis "
                       "(1: the hotspot, 0: the pivot).",
-              .def_text = ms_lensflare_default_lens},
+              .def_text = ms_lensflare_default_lens,
+              // up to some 400 KB: too long for the hosts' text fields (Flame stalled on each
+              // change with it shown); Edit Lens edits it
+              .hidden = 1},
     [SCALE_WIDTHS] = {.type = MS_PARAM_WIDTH,
                       .name = "scale_widths",
                       .label = "Scale Widths",
@@ -1060,6 +1063,10 @@ static int varying(const double *v) {
            (v[FLICKER_AMP] != 0 && v[FLICKER_SPEED] != 0) ||
            (v[ENABLE_MOTION_BLUR] != 0 && v[SHUTTER_ANGLE] > 0);
 }
+// What `varying` reads.
+static const char *const varying_params[] = {
+    "atmosphere_amp",     "atmosphere_speed", "flicker_amp", "flicker_speed",
+    "enable_motion_blur", "shutter_angle",    NULL};
 
 const MsEffect ms_lensflare_effect = {
     .id = MS_ID("LensFlare"),
@@ -1072,6 +1079,7 @@ const MsEffect ms_lensflare_effect = {
     .render = render,
     .identity = identity,
     .varying = varying,
+    .varying_params = varying_params,
     .release = release,
     MS_OVERLAYS(overlay),
     .presets = "lensflare",

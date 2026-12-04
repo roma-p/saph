@@ -82,7 +82,8 @@ typedef struct {
     const char *def_text;      // STRING: the default text
     // BUTTON: what pressing it does; returns 0 with the reason in err (shown by the host)
     int (*press)(MsHost *host, char *err, size_t err_size);
-    // 1: kept (saved in scripts and presets) but not shown (it does nothing, or no longer)
+    // 1: kept (saved in scripts and presets) but not shown (it does nothing, or no longer; or
+    // a text too long for the hosts' text fields, edited in a window of its own)
     int hidden;
     // 1: applying a preset leaves it as it is (unless the preset sets it): the framing and the
     // viewer's controls, as the reference's Load Preset keeps them
@@ -240,8 +241,10 @@ typedef struct {
     // Load Preset button.
     const char *presets;
     // Optional: 1 when the result changes from frame to frame with these settings (values as
-    // MsRender.values; frame_varying: always). The hosts ask again when a parameter changes.
+    // MsRender.values; frame_varying: always). The hosts ask again when one of the parameters
+    // it reads changes: their names in `varying_params` (NULL-terminated).
     int (*varying)(const double *values);
+    const char *const *varying_params;
 } MsEffect;
 
 // An MsEffect's tables with their counts (ARRAY_SIZE: common/defines.h), by field name with the

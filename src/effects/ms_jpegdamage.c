@@ -305,6 +305,9 @@ static int render(const MsRender *r) {
 static int varying(const double *v) {
     return v[JITTER_FRAMES] > 0 && v[ERROR_RATE] > 0 && v[ERROR_DENSITY] > 0 && v[ERROR_AMP] != 0;
 }
+// What `varying` reads.
+static const char *const varying_params[] = {"jitter_frames", "error_rate", "err_block_density",
+                                             "error_amp", NULL};
 
 const MsEffect ms_jpegdamage_effect = {
     .id = MS_ID("JpegDamage"),
@@ -315,5 +318,6 @@ const MsEffect ms_jpegdamage_effect = {
     MS_PARAMS(params),
     .render = render,
     .varying = varying,
+    .varying_params = varying_params,
     .presets = "jpegdamage",
 };
