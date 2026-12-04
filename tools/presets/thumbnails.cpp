@@ -2,15 +2,19 @@
 // on MillSaph's own test picture, as PNG.
 //
 //   millsaph_thumbnails <presets folder> <out folder> [effect folder ...] [--size WxH]
+//                       [--time N]
 //
 // For each effect folder (presets/<folder>, MsEffect.presets; all of them by default): copies
 // each preset file into <out folder>/<folder>/ and renders <name>.png beside it. The preset
 // applied as the plugin applies it (common/preset.c): every parameter at its default, then
-// the preset's. Lens flares on black; the other effects on the test picture.
+// the preset's. Lens flares on black; the other effects on the test picture. --time N: each
+// preset rendered N more times, the best time printed (ms; as a host renders: the GPU if any).
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -29,7 +33,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-int W = 384, H = 216;
+int W = 384, H = 216, repeats = 0;
 
 // MsHost on a values table: values as the hosts hold them (WIDTH: fractions; POINT: pixels).
 struct Table {
@@ -192,6 +196,20 @@ bool render(const MsEffect *e, const std::string &text, const std::vector<float>
         err = message;
         return false;
     }
+    double best = -1;
+    for (int k = 0; k < repeats; ++k) {
+        const auto start = std::chrono::steady_clock::now();
+        if (!e->render(&r)) {
+            err = message;
+            return false;
+        }
+        const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+                .count();
+        best = best < 0 || ms < best ? ms : best;
+    }
+    if (repeats)
+        std::printf("%8.1f ms  %s\n", best, out.stem().string().c_str());
     std::vector<unsigned char> rgb((size_t)W * H * 3);
     for (int y = 0; y < H; ++y)
         for (int x = 0; x < W; ++x) {
@@ -216,12 +234,14 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--size") && i + 1 < argc)
             std::sscanf(argv[++i], "%dx%d", &W, &H);
+        else if (!std::strcmp(argv[i], "--time") && i + 1 < argc)
+            repeats = std::atoi(argv[++i]);
         else
             args.push_back(argv[i]);
     }
     if (args.size() < 2) {
         std::fprintf(stderr, "usage: millsaph_thumbnails <presets folder> <out folder> "
-                             "[effect folder ...] [--size WxH]\n");
+                             "[effect folder ...] [--size WxH] [--time N]\n");
         return 2;
     }
     only.assign(args.begin() + 2, args.end());
