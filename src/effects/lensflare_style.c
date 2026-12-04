@@ -97,10 +97,12 @@ void ms_lens_place(const GlareBuilder *b, int e, float *row, double *size_k, dou
     const double et = get(b, e, "edge_trigger", 1.0) != 0.0;
     row[GLARE_BRIGHT_RESPONSE] = (float)rb;
     row[GLARE_WIDTH_RESPONSE] = (float)rw;
+    // (each at least 0: an element of brightness_response -2 at Edge Scale Brightness 3, or
+    // 5 at 0.5, gone, not negative: It's The Future Man's, California Sun's)
     const double triggers_bright =
-        (1.0 + ct * g->center_bright * rb) * (1.0 + et * g->edge_bright * rb);
+        fmax(1.0 + ct * g->center_bright * rb, 0.0) * fmax(1.0 + et * g->edge_bright * rb, 0.0);
     const double triggers_width =
-        (1.0 + ct * g->center_width * rw) * (1.0 + et * g->edge_width * rw);
+        fmax(1.0 + ct * g->center_width * rw, 0.0) * fmax(1.0 + et * g->edge_width * rw, 0.0);
     // scale_brightness_by_dist s: x (min_brightness_scale + s d), or x max(1 - s d, min) when
     // brightness_scale_inverted; scale_width_by_dist the same with its own settings
     // (brightness_direction, size_direction: no change on a still)
@@ -207,6 +209,10 @@ void ms_lens_shift_edge(const GlareBuilder *b, int e, float *row, double stop, d
         const int along = get(b, e, "rotate_to_pivot", 0.0) != 0.0 && (ax != 0.0 || ay != 0.0);
         row[GLARE_SHIFT_EDGE] = (float)s;
         row[GLARE_SHIFT_DIR] = (float)(along ? atan2(ay, ax) - PI : 0.0);
+        // (its noise_brightness across a whole turn, as its radius noise, without rotate_to_pivot
+        // only: with it, across its sector as before (the whole turn's origin there not found:
+        // Robo Rampage's and Diffraction's corners worse))
+        row[GLARE_NB_TURN] = (float)(s != 0.0 && get(b, e, "rotate_to_pivot", 0.0) == 0.0);
         return;
     }
     const double shift = s * stop * R;
@@ -349,14 +355,16 @@ void ms_lens_polar_noises(const GlareBuilder *b, int e, float *row) {
 // The shadow's move (in units of its element's radius, per unit of shadow_amount_at_edge)
 // along one of the screen's axes, at q: how far its reference point (the hotspot, or the
 // element with shadow_dist_calc "use element") is from the pivot along that axis, in frame
-// widths, and d: shadow_animation_delay. None up to q = d, then (q - d) / (0.96 - q); at
-// delay 0, 1.02 q / (1 - q)^0.15. Away from the reference point's side. (Fitted on 9
-// distances from 1/16 to 3/4 of the frame's width x 6 delays from 0 to 0.5, either axis
-// and both, within 0.01 R; linear in the amount from -20 to 11 and in the radius.)
+// widths, and d: shadow_animation_delay. None up to q = d, then (q - d) / (1 - q); at
+// delay 0, q (not the limit). Away from the reference point's side. (A blob's shadow disc's
+// edges along the hotspot's row and column, q 0.05 to 0.6 x delays 0, 0.05, 0.15, 0.3, 0.5 x
+// amounts -1, 0.5, 1, 2, in 480 x 270, HD and UHD: within 0.005 R; linear in the amount and in
+// the radius. The former 0.96 - q, 1.02 q / (1 - q)^0.15 at delay 0, put 80s Retribution's
+// large haze's shadow 40 to 70 px off with the hotspot near the frame's edge.)
 static double shadow_law(double q, double d) {
     if (d <= 0.0)
-        return 1.02 * q / pow(fmax(1.0 - q, 0.01), 0.15);
-    return q <= d ? 0.0 : (q - d) / fmax(0.96 - q, 0.01);
+        return q;
+    return q <= d ? 0.0 : (q - d) / fmax(1.0 - q, 0.01);
 }
 
 // Element e (just added, row `owner`) masked by the lens's shadow when it asks
@@ -659,6 +667,14 @@ static int generated(GlareBuilder *b, int image, int *w, int *h, size_t *start) 
     want.mean_radius = fmin(fmax(ms_json_get(b->nodes, image, "mean_radius", 1.0), 0.05), 1.0);
     if (kind == GLARE_TEXTURE_MEASURED)
         measured_stats(b->nodes, image, want.stats);
+    // (a field's brightness across x and y, when listed: "profile_x", "profile_y")
+    const int bands = GLARE_FIELD_BINS;
+    if (kind == GLARE_TEXTURE_FIELD &&
+        numbers(b->nodes, ms_json_member(b->nodes, image, "profile_x"), want.stats + GLARE_FIELD_X,
+                bands) == bands &&
+        numbers(b->nodes, ms_json_member(b->nodes, image, "profile_y"), want.stats + GLARE_FIELD_Y,
+                bands) == bands)
+        want.stats[GLARE_FIELD_PROFILED] = 1.0f;
     want.start = t->texels;
     want.node = -1;
     want.channels = 3;

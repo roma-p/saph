@@ -159,10 +159,12 @@ int ms_apply_preset(const MsEffect *e, MsHost *host, const char *text, size_t le
         free(buffer);
         return 0;
     }
-    // every parameter at its default
+    // every parameter at its default, but those a preset keeps (MsParam.kept: the framing)
     for (int i = 0; i < e->param_count; ++i) {
         const MsParam *p = &e->params[i];
-        if (p->type == MS_PARAM_STRING) {
+        if (p->kept) {
+            continue;
+        } else if (p->type == MS_PARAM_STRING) {
             host->set_text(host, p->name, p->def_text ? p->def_text : "");
         } else if (p->type == MS_PARAM_RGB && i + 2 < e->param_count) {
             const double v[3] = {p[0].def, p[1].def, p[2].def};

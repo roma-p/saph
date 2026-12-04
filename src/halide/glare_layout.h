@@ -87,6 +87,13 @@ enum {
     GLARE_LISTED_PEAK = 5,
     GLARE_LISTED_FIELDS = 6,
     GLARE_STATS = 192,
+    // a field's (GLARE_TEXTURE_FIELD) brightness across it, in the same row: its image's ratio
+    // to its mean in GLARE_FIELD_BINS bands across x (left first), then y (bottom first), then
+    // 1 when it has them (else a plain colour)
+    GLARE_FIELD_BINS = 24,
+    GLARE_FIELD_X = 0,
+    GLARE_FIELD_Y = GLARE_FIELD_X + GLARE_FIELD_BINS,
+    GLARE_FIELD_PROFILED = GLARE_FIELD_Y + GLARE_FIELD_BINS,
 };
 #define GLARE_PROFILE_REACH 1.6f
 
@@ -213,6 +220,7 @@ enum {
                       // (mult_brightness_p 0), 2 the waves x (1 + nb (noise - 0.5)) (1); 0 product
     GLARE_SHIFT_EDGE, // Lens Flare's polar flares, shift_edge s: the profile's circle of radius
     GLARE_SHIFT_DIR,  // r centred s r away along this angle (radians, y up) (0: none)
+    GLARE_NB_TURN,    // 1: its noise_brightness across a whole turn (else across its sector)
     GLARE_LINES,      // RAYS: number of lines
     GLARE_RAY_WIDTH,  // RAYS: the half width across a line
     GLARE_STOP_COUNT, // STOPS: number of stops

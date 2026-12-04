@@ -86,6 +86,9 @@ def texture(image, shown=1.0):
         shape = field_shape(image)
         if shape:
             out["aspect"], out["edges"] = shape
+        profiles = field_profiles(image)
+        if profiles:
+            out["profile_x"], out["profile_y"] = profiles
     if kind == "measured":
         # (the detail as the element shows it, measured in the disc it shows: Reflective's
         # swirls show a caustic photograph's centre at image_scale_size 2, its whole detail
@@ -136,6 +139,45 @@ def field_shape(image):
         return round(min(2.0 * sum(reach) / 2.0, 1.0), 4)
 
     return round(w / float(h), 4), [fade(cols), fade(rows)]
+
+
+FIELD_BINS = 24  # glare_layout.h GLARE_FIELD_BINS
+
+
+def field_profiles(image):
+    # a field's brightness across x and across y: its image's mean column (row), over its
+    # channels, in FIELD_BINS bands of its width (height), as a ratio to the whole image's mean
+    # (the field then its colour x the x ratio x the y ratio; the reference's field one colour
+    # all over, its brightness varying: Hide And Seek's gradient image, blue sides and a dark
+    # purple middle, drawn as its brightness alone); None when the image cannot be read
+    try:
+        w, h, c = int(image["xdim"]), int(image["ydim"]), int(image.get("elnum", 3))
+        data = base64.b64decode(image["pixels"])
+        if int(image.get("channel_bytes", 1)) != 1 or len(data) < w * h * c or w * h * c <= 0:
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    ch = min(c, 3)
+    cols, rows = [0] * w, [0] * h
+    for y in range(h):
+        line = data[y * w * c:(y + 1) * w * c]
+        for x in range(w):
+            v = sum(line[x * c:x * c + ch])
+            cols[x] += v
+            rows[y] += v
+    mean = sum(cols) / float(w * h)
+    if mean <= 0:
+        return None
+
+    def bands(sums, n, count):
+        out = []
+        for b in range(FIELD_BINS):
+            lo, hi = b * n // FIELD_BINS, max((b + 1) * n // FIELD_BINS, b * n // FIELD_BINS + 1)
+            out.append(round(sum(sums[lo:hi]) / float(hi - lo) / count / mean, 4))
+        return out
+
+    # (rows from the image's top: the profile from its bottom, y up as the texture's v)
+    return bands(cols, w, h), bands(rows[::-1], h, w)
 
 
 def image_mean(image, per_channel=False, radius=1.0):

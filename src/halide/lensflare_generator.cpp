@@ -1,14 +1,16 @@
 // MS_LensFlare in Halide (effects/ms_lensflare.c runs the kernels; the elements are Glare's,
 // glare_elements.h, each at its own place along the flare's axis):
 //   ms_lensflare_occlusion  how much of the flare shows: 1 - f^2, f the Occlusion input's
-//                           mean alpha (or luma) over a square around the hotspot (by
-//                           Occlusion Softness), one value in pixel (0, 0)
+//                           mean alpha (or luma) over a disc at the hotspot (of radius
+//                           Occlusion Softness), and the hotspot's shift away from what
+//                           hides it, in pixel (0, 0) (run alone, before the rows are laid)
 //   ms_lensflare_draw       the flare: the sum of the style's elements (glare_layout.h) at
 //                           each pixel, each where it reaches (those that take it x the
 //                           Atmosphere, a noise over the frame), x the occlusion's value;
 //                           each row's radial profile first, in a table read at each pixel
-//   ms_lensflare_glow       the Diffraction Glow added: the Occlusion input's edges near the
-//                           hotspot, blurred, x how much of the flare shows
+//   ms_lensflare_glow       the Diffraction Glow added: the Occlusion input's edges (and the
+//                           frame's top and right edges over it) near the hotspot, blurred,
+//                           x how much of the flare shows
 //   ms_lensflare_texture    one of MillSaph's own textures (lens dirt, a prism glint, a
 //                           rainbow ramp, an iris, a colour field, or one made from an
 //                           image's statistics), generated before the rest (on the CPU)
@@ -66,47 +68,69 @@ const int MEASURED_SECTORS = 8;
 
 class LensFlareOcclusion : public Generator<LensFlareOcclusion> {
   public:
-    Input<Buffer<float, 3>> occluder{"occluder"};
+    Input<Buffer<float, 3>> occluder{"occluder"}; // the part of the image the disc may cover
+    Input<int> origin_x{"origin_x"}, origin_y{"origin_y"}; // that part's first pixel
+    Input<int> width{"image_width"}, height{"image_height"}; // the whole image's size
     Input<int> from{"from"};     // 0: none, 1: luma, 2: alpha
     Input<int> invert{"invert"}; // its black areas occlude
-    Input<int> hotspot_x{"hotspot_x"}, hotspot_y{"hotspot_y"}; // the hotspot's pixel, y up
-    Input<int> reach{"reach"}; // the square's half side (pixels)
-    Output<Buffer<float, 3>> visible{"visible"};
+    Input<float> centre_x{"centre_x"}, centre_y{"centre_y"}; // the disc's centre, y up
+    Input<float> radius{"radius"};                           // its radius (pixels, >= 0.5)
+    Input<int> reach{"reach"}; // the half side of the square of pixels it may cover
+    Output<Buffer<float, 3>> visible{"visible"}; // (visible, shift x, shift y, 1)
 
     void generate() {
         const bool gpu = get_target().has_gpu_feature();
-        // f: the mean of the occluder (0..1, 0 off the image) over the square of side
-        // 2 reach + 1 around the hotspot's pixel; visible 1 - f^2. Column sums first (one
-        // thread each on the GPU), then their sum.
+        // f: the occluder's mean (0..1, 0 off the image) over the disc, each pixel by how much
+        // of it the disc covers (clamp(radius + 1/2 - its centre's distance, 0, 1)); visible
+        // 1 - f^2. The hotspot's shift: to the centroid of the disc's visible part (1 - the
+        // occluder), from its centre. Column sums first (one thread each on the GPU), then
+        // their sum.
         Var i("i");
-        Expr ix = hotspot_x + i;
+        Expr ix = cast<int>(floor(centre_x)) + i;
         RDom j(-reach, 2 * reach + 1, "j");
-        Expr iy = hotspot_y + j;
-        Expr on = ix >= 0 && ix < occluder.width() && iy >= 0 && iy < occluder.height();
+        Expr iy = cast<int>(floor(centre_y)) + j;
+        Expr on = ix >= 0 && ix < width && iy >= 0 && iy < height;
         auto at = [&](int ch) {
-            return occluder(clamp(ix, 0, occluder.width() - 1), clamp(iy, 0, occluder.height() - 1),
-                            ch);
+            return occluder(clamp(ix - origin_x, 0, occluder.width() - 1),
+                            clamp(iy - origin_y, 0, occluder.height() - 1), ch);
         };
         Expr a = select(from == 1, luma(at(0), at(1), at(2)), at(3));
         a = clamp(a, 0.0f, 1.0f);
         a = select(invert != 0, 1.0f - a, a);
+        Expr dx = cast<float>(ix) + 0.5f - centre_x, dy = cast<float>(iy) + 0.5f - centre_y;
+        Expr w = clamp(radius + 0.5f - sqrt(dx * dx + dy * dy), 0.0f, 1.0f);
+        Expr hidden = select(on, a * w, 0.0f), shown = w - hidden;
         Func column("column");
-        column(i) = sum(select(on, a, 0.0f));
+        column(i) = Tuple(0.0f, 0.0f, 0.0f, 0.0f);
+        column(i) = Tuple(column(i)[0] + hidden, column(i)[1] + w, column(i)[2] + shown * dx,
+                          column(i)[3] + shown * dy);
         RDom k(-reach, 2 * reach + 1, "k");
-        Expr side = cast<float>(2 * reach + 1);
-        Expr f = sum(column(k)) / (side * side);
-        visible(x, y, c) = select(from == 0, 1.0f, clamp(1.0f - f * f, 0.0f, 1.0f));
+        Func total("total");
+        total() = Tuple(0.0f, 0.0f, 0.0f, 0.0f);
+        total() = Tuple(total()[0] + column(k)[0], total()[1] + column(k)[1],
+                        total()[2] + column(k)[2], total()[3] + column(k)[3]);
+        Expr f = total()[0] / max(total()[1], 1e-6f);
+        Expr open = total()[1] - total()[0];
+        Expr to = select(open > 1e-6f, 1.0f / max(open, 1e-6f), 0.0f);
+        visible(x, y, c) = select(from == 0, select(c == 0 || c == 3, 1.0f, 0.0f),
+                                  select(c == 0, clamp(1.0f - f * f, 0.0f, 1.0f), c == 1,
+                                         total()[2] * to, c == 2, total()[3] * to, 1.0f));
 
         ms::interleaved(occluder);
         ms::interleaved(visible);
         visible.bound(x, 0, 1).bound(y, 0, 1).bound(c, 0, 4);
         column.compute_root();
+        total.compute_root();
         if (gpu) {
             Var io("io"), ii("ii");
             column.gpu_tile(i, io, ii, 64);
+            column.update(0).gpu_tile(i, io, ii, 64);
+            total.gpu_single_thread();
+            total.update(0).gpu_single_thread();
             visible.gpu_single_thread();
         } else {
             column.parallel(i, 64);
+            column.update(0).parallel(i, 64);
         }
     }
 };
@@ -394,37 +418,36 @@ class LensFlareGlow : public Generator<LensFlareGlow> {
     Input<int> invert{"invert"};
     Input<Buffer<float, 3>> visible{"visible"}; // ms_lensflare_occlusion's value
     Input<float> hotspot_x{"hotspot_x"}, hotspot_y{"hotspot_y"}; // pixels, y up
-    Input<int> edge{"edge"};             // the occluder's blur (Occlusion Softness): whole
-    Input<float> edge_frac{"edge_frac"}; // pixels of the 3-box blur's total radius, fraction
-    Input<float> reach{"reach"}; // the weight around the hotspot: exp(-(d / reach)^1.7) (0: 1)
-    Input<int> blur{"blur"};             // the glow's blur (Glow Width): as `edge`
-    Input<float> blur_frac{"blur_frac"};
+    Input<float> reach{"reach"}; // the weight around the hotspot: (1 - d / reach)^2 (0: 1)
+    Input<int> blur{"blur"};     // the glow's blur (Glow Width): whole pixels of the 3-box
+    Input<float> blur_frac{"blur_frac"}; // blur's total radius, fraction
+    Input<float> frame_edge{"frame_edge"}; // the frame's top and right edges' weight
     Input<float> gain_r{"gain_r"}, gain_g{"gain_g"}, gain_b{"gain_b"}; // Diffraction Glow x Color
     Output<Buffer<float, 3>> output{"output"};
 
     void generate() {
         const bool gpu = get_target().has_gpu_feature();
-        // The occluder (0..1), blurred; its edges: the gradient's length; weighted by their
-        // distance to the hotspot; blurred.
+        // The occluder (0..1); its edges: the gradient's length (central differences, the
+        // image's edges repeated), plus frame_edge x the occluder along the frame's top row
+        // and right column (the frame's edge counts there, not below nor left of it); weighted
+        // by their distance to the hotspot; blurred (mirrored at the image's edges).
         Func occ("occ"), edges("edges");
         Expr a = select(from == 1, luma(occluder(x, y, 0), occluder(x, y, 1), occluder(x, y, 2)),
                         occluder(x, y, 3));
         a = clamp(a, 0.0f, 1.0f);
-        occ(x, y, c) = select(invert != 0, 1.0f - a, a);
-        std::vector<ms_blur::Box> boxes;
-        Func soft = ms_blur::blur3_subpixel(occ, edge, edge_frac, Expr(0), occluder.width(),
-                                            occluder.height(), gpu, "eblur", boxes);
-        Func clamped = BoundaryConditions::repeat_edge(soft, {{0, occluder.width()},
-                                                              {0, occluder.height()},
-                                                              {0, 1}});
-        Expr gx = 0.5f * (clamped(x + 1, y, 0) - clamped(x - 1, y, 0));
-        Expr gy = 0.5f * (clamped(x, y + 1, 0) - clamped(x, y - 1, 0));
+        occ(x, y) = select(invert != 0, 1.0f - a, a);
+        const Expr w = occluder.width(), h = occluder.height();
+        Func clamped = BoundaryConditions::repeat_edge(occ, {{0, w}, {0, h}});
+        Expr gx = 0.5f * (clamped(x + 1, y) - clamped(x - 1, y));
+        Expr gy = 0.5f * (clamped(x, y + 1) - clamped(x, y - 1));
+        Expr border = select(x == w - 1, frame_edge, 0.0f) + select(y == h - 1, frame_edge, 0.0f);
         Expr ex = cast<float>(x) + 0.5f - hotspot_x, ey = cast<float>(y) + 0.5f - hotspot_y;
-        Expr d = sqrt(ex * ex + ey * ey) / max(reach, 1e-6f);
-        Expr near = select(reach > 0.0f, exp(-pow(d, 1.70f)), 1.0f);
-        edges(x, y, c) = sqrt(gx * gx + gy * gy) * near;
-        Func glow = ms_blur::blur3_subpixel(edges, blur, blur_frac, Expr(0), occluder.width(),
-                                            occluder.height(), gpu, "gblur", boxes);
+        Expr d = max(1.0f - sqrt(ex * ex + ey * ey) / max(reach, 1e-6f), 0.0f);
+        Expr near = select(reach > 0.0f, d * d, 1.0f);
+        edges(x, y, c) = (sqrt(gx * gx + gy * gy) + border * clamped(x, y)) * near;
+        std::vector<ms_blur::Box> boxes;
+        Func glow =
+            ms_blur::blur3_subpixel(edges, blur, blur_frac, Expr(0), w, h, gpu, "gblur", boxes);
         Expr gain = select(c == 0, gain_r, c == 1, gain_g, gain_b) * visible(0, 0, 0);
         output(x, y, c) = flare(x, y, c) + select(c < 3, glow(x, y, 0) * gain, 0.0f);
 
@@ -433,9 +456,7 @@ class LensFlareGlow : public Generator<LensFlareGlow> {
         ms::interleaved(visible);
         ms::interleaved(output);
         ms_blur::schedule(boxes, gpu, 1);
-        for (Func fn : {occ, edges})
-            fn.bound(c, 0, 1);
-        ms::schedule_float4(occ.compute_root(), gpu, 32, 8, 1);
+        edges.bound(c, 0, 1);
         ms::schedule_float4(edges.compute_root(), gpu, 32, 8, 1);
         ms::schedule_float4(output, gpu, 32, 8);
     }
@@ -554,6 +575,21 @@ class LensFlareTexture : public Generator<LensFlareTexture> {
             return select(edge > 0.0f, smooth(clamp((1.0f - abs(t)) / max(edge, 1e-4f), 0.0f, 1.0f)), 1.0f);
         };
         Expr field_window = fade_to(u, edge_x) * fade_to(v, edge_y);
+        // (or, with its brightness across x and y: x the image's ratio there along x, along y,
+        // linear between the bands' centres, held past the outer ones; the reference's field the
+        // same colour everywhere, only its brightness varying: Hide And Seek's frame-wide
+        // gradient, blue at its sides and dark purple in its middle, drawn as its brightness)
+        auto field_band = [&](int at, Expr t) {
+            Expr p =
+                clamp((t + 1.0f) * 0.5f * GLARE_FIELD_BINS - 0.5f, 0.0f, GLARE_FIELD_BINS - 1.0f);
+            Expr k = min(cast<int>(floor(p)), GLARE_FIELD_BINS - 2), f = p - cast<float>(k);
+            Expr a = stats(clamp(at + k, 0, GLARE_STATS - 1), 0);
+            Expr b = stats(clamp(at + k + 1, 0, GLARE_STATS - 1), 0);
+            return a + (b - a) * f;
+        };
+        Expr field_shade =
+            select(stats(GLARE_FIELD_PROFILED, 0) != 0.0f,
+                   field_band(GLARE_FIELD_X, u) * field_band(GLARE_FIELD_Y, v), field_window);
 
         // MEASURED: an image's statistics. Each channel its profile over an elliptical radius
         // around its own centre; x a detail of the image's spectrum (octaves of noise from its
@@ -749,9 +785,11 @@ class LensFlareTexture : public Generator<LensFlareTexture> {
                               kind == GLARE_TEXTURE_RAMP,
                               select(c == 0, ramp(0), c == 1, ramp(1), ramp(2)),
                               kind == GLARE_TEXTURE_FIELD,
-                              select(c == 0, amount, c == 1, scale, detail) * field_window,
+                              select(c == 0, amount, c == 1, scale, detail) * field_shade,
                               kind == GLARE_TEXTURE_MEASURED, measured, grey);
-        texture(x, y, c) = clamp(out(x, y, c), 0.0f, 1.0f);
+        // (a field's brightness across it may pass 1: scaled to its image's mean after)
+        texture(x, y, c) = select(kind == GLARE_TEXTURE_FIELD, max(out(x, y, c), 0.0f),
+                                  clamp(out(x, y, c), 0.0f, 1.0f));
 
         texture.dim(0).set_stride(3);
         texture.dim(2).set_stride(1).set_bounds(0, 3);

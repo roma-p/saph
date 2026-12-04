@@ -583,7 +583,13 @@ inline Expr element_value(const Field &field, Expr dx, Expr dy, Expr c, Expr e,
     Expr shape = col * select(f(GLARE_SECTOR) != 0.0f, window, 1.0f) * f(GLARE_BOOST);
     Expr gradient = shape * waves;
     if (noise) { // (Lens Flare: x noise_brightness x its noise; with waves, as GLARE_WAVE_NOISE)
-        Expr nb = f(GLARE_NB), nv = (*noise)(1, sector_u(field, m, e), m.th, e);
+        // (a polar flare with a shift_edge, without rotate_to_pivot: across a whole turn, as its
+        // radius noise, GLARE_NB_TURN; Robo Rampage's Soft rainbow rays, shift_edge 1, sector 60,
+        // without rotate_to_pivot at 3 hotspots: 0.0000-0.0005 (across its sector: 0.008))
+        Expr turn = m.th - PI;
+        Expr whole_u = (turn - 2.0f * PI * floor(turn / (2.0f * PI))) / (2.0f * PI);
+        Expr nb_u = select(f(GLARE_NB_TURN) != 0.0f, whole_u, sector_u(field, m, e));
+        Expr nb = f(GLARE_NB), nv = (*noise)(1, nb_u, m.th, e);
         Expr mode = f(GLARE_WAVE_NOISE);
         Expr both = nb != 0.0f && f(GLARE_WAVE) != 0.0f;
         gradient = select(f(GLARE_WAVE_BLUR) != 0.0f, shape * nv, nb == 0.0f, gradient,

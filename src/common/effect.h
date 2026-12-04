@@ -80,6 +80,9 @@ typedef struct {
     int (*press)(MsHost *host, char *err, size_t err_size);
     // 1: kept (saved in scripts and presets) but not shown (it does nothing, or no longer)
     int hidden;
+    // 1: applying a preset leaves it as it is (unless the preset sets it): the framing and the
+    // viewer's controls, as the reference's Load Preset keeps them
+    int kept;
 } MsParam;
 
 // Common kinds of parameter, as table entries ([id] = ...): name n, label l, hint h, default d.
@@ -272,7 +275,8 @@ typedef struct {
             .name = (n),                                                                           \
             .label = (l),                                                                          \
             .hint = "Draws its controls in the viewer.",                                           \
-            .def = 1.0}
+            .def = 1.0,                                                                            \
+            .kept = 1}
 
 // Every effect, in menu order (see effects/effects.c).
 extern const MsEffect *const ms_effects[];
