@@ -69,8 +69,11 @@ bool Preview::render(const std::string &text, const PreviewSettings &s, int widt
             texts[i] = text.c_str();
         values[i] = v;
     }
-    background(s.background, width, height, source_);
-    output_.assign((size_t)width * height * 4, 0.0f);
+    if (kind_ != s.background || source_.size() != (size_t)width * height * 4) { // (kept)
+        background(s.background, width, height, source_);
+        kind_ = s.background;
+    }
+    output_.resize((size_t)width * height * 4);
     int connected[MS_MAX_CLIPS] = {1};
     MsInput inputs[MS_MAX_CLIPS] = {};
     inputs[0] = MsInput{source_.data(), (ptrdiff_t)width * 4};
@@ -99,14 +102,19 @@ bool Preview::render(const std::string &text, const PreviewSettings &s, int widt
     // 1.2) (nearly linear: blacks stay black; fitted on 40 of its pictures, as the preset
     // thumbnails, tools/presets/thumbnails.cpp), x the preview's gamma; top row first
     const float g = 1.0f / (1.2f * (float)std::fmax(s.gamma, 0.05));
+    if (g != lut_gamma_) { // (the encoding in a table: 1.1 x from 0 to 1 in 4096 steps)
+        for (int i = 0; i < 4097; ++i)
+            lut_[i] = (uint8_t)(std::pow(i / 4096.0f, g) * 255.0f + 0.5f);
+        lut_gamma_ = g;
+    }
     rgba.resize((size_t)width * height * 4);
     for (int y = 0; y < height; ++y)
         for (int x = 0; x < width; ++x) {
             const float *p = &output_[((size_t)(height - 1 - y) * width + x) * 4];
             uint8_t *q = &rgba[((size_t)y * width + x) * 4];
             for (int c = 0; c < 3; ++c) {
-                const float v = p[c] > 0 ? std::pow(std::fmin(1.1f * p[c], 1.0f), g) : 0.0f;
-                q[c] = (uint8_t)(v * 255.0f + 0.5f);
+                const float v = 1.1f * 4096.0f * p[c]; // (NaN: 0)
+                q[c] = lut_[v > 0 ? (v < 4096.0f ? (int)(v + 0.5f) : 4096) : 0];
             }
             q[3] = 255;
         }

@@ -26,5 +26,8 @@ class Preview {
 
   private:
     std::vector<float> source_, output_;
+    int kind_ = -1;          // source_'s background
+    float lut_gamma_ = -1;   // lut_'s
+    uint8_t lut_[4097] = {}; // the display encoding of 1.1 x, x from 0 to 1
     const char *api_ = "";
 };

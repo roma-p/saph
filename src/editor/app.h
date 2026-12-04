@@ -26,6 +26,7 @@ struct Thumb {
     GLuint texture = 0;
     int w = 0, h = 0;
     bool used = false;
+    std::string stamp; // what it shows (a slot's: its text and framing; shown until redrawn)
 };
 
 // A lens preset of the dock: MillSaph's own (compiled in), then the bundle's preset files

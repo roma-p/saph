@@ -114,30 +114,38 @@ std::string element_thumb_text(App &app, const Json &e) {
 }
 
 // A thumbnail's texture, the lens `text` rendered with the framing `s` (0 until rendered; a few
-// rendered per frame).
-GLuint thumb(App &app, const std::string &text, int w, int h, const PreviewSettings &s) {
+// rendered per frame, none while the preview is being changed). With a `slot` (an element's
+// thumbnail), the slot's last picture stays until the new one is drawn: no blank thumbnails
+// while a setting or the hotspot is dragged.
+GLuint thumb(App &app, const std::string &text, int w, int h, const PreviewSettings &s,
+             const std::string &slot) {
     char key_tail[160];
     std::snprintf(key_tail, sizeof key_tail, "|%dx%d|%.4g|%.4g|%.4g,%.4g|%.4g,%.4g", w, h,
                   s.scale_widths, s.brightness, s.hotspot[0], s.hotspot[1], s.pivot[0], s.pivot[1]);
-    const std::string key = text + key_tail;
+    const std::string stamp = text + key_tail;
+    const std::string key =
+        slot.empty() ? stamp : slot + "|" + std::to_string(w) + "x" + std::to_string(h);
     auto it = app.thumbs.find(key);
     if (it != app.thumbs.end()) {
         it->second.used = true;
-        return it->second.texture;
+        if (it->second.stamp == stamp)
+            return it->second.texture;
     }
     if (app.thumbs_budget <= 0) {
         app.busy = true; // (more frames until they are all there)
-        return 0;
+        return it != app.thumbs.end() ? it->second.texture : 0;
     }
     --app.thumbs_budget;
     std::vector<uint8_t> px;
     std::string err;
-    Thumb t;
+    Thumb &t = app.thumbs[key];
     if (app.preview.render(text, s, w, h, px, err))
-        t.texture = upload(0, px, w, h);
-    t.w = w, t.h = h, t.used = true;
-    app.thumbs[key] = t;
+        t.texture = upload(t.texture, px, w, h);
+    t.w = w, t.h = h, t.used = true, t.stamp = stamp;
     return t.texture;
+}
+GLuint thumb(App &app, const std::string &text, int w, int h, const PreviewSettings &s) {
+    return thumb(app, text, w, h, s, std::string());
 }
 
 // A preset's pre-rendered picture (the preset window's thumbnail), 0 when there is none.
@@ -162,7 +170,9 @@ GLuint picture(App &app, const std::string &path) {
 // The thumbnail of one element: alone, framed as the preview (the node's hotspot, pivot and
 // Scale Widths), as the reference's editor shows it.
 GLuint element_thumb(App &app, const Json &e, int w, int h) {
-    return thumb(app, element_thumb_text(app, e), w, h, app.settings);
+    char slot[40]; // (the element's place in the lens)
+    std::snprintf(slot, sizeof slot, "element|%p", (const void *)&e);
+    return thumb(app, element_thumb_text(app, e), w, h, app.settings, slot);
 }
 
 void drop_unused_thumbs(App &app) {
@@ -956,7 +966,10 @@ int main(int argc, char **argv) {
     };
     loop.frame = [&] {
         app.busy = false;
-        app.thumbs_budget = shot ? 1000 : 3;
+        // (no thumbnail while the preview changes: it alone, as fast as it renders)
+        const bool changing = app.dirty || ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
+                              ImGui::IsMouseDown(ImGuiMouseButton_Right);
+        app.thumbs_budget = shot ? 1000 : changing ? 0 : 3;
         frame(app);
     };
     loop.after_render = [&] { drop_unused_thumbs(app); };
