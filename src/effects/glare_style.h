@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <stdint.h>
+
 #include "common/json.h"
 #include "halide/glare_layout.h"
 
@@ -21,23 +23,32 @@ typedef struct {
     double gamma;                                 // each element's brightness b -> b^(1 / gamma)
     double hot_gain[3], other_gain[3], rays_gain; // the families' brightness x colour
     double other_width, rays_rotate;
+    double color[3], saturation; // Color, Saturation: each element's colours (ms_lens_colour)
     // The Center and Edge Triggers: (scale - 1) x their weight here, for the brightness and
     // the widths (each element scales them by its brightness_ and width_response).
     double center_bright, center_width, edge_bright, edge_width;
 } MsGlareGlobals;
 
+// Lens Flare's Saturation on a colour (lensflare_style.c ms_lens_colour).
+void ms_lens_saturate(double saturation, const double in[3], float out[3]);
+
 // Lens Flare: MillSaph's own textures the lens asks for (an element's "image": {"generate":
-// "dirt" | "glint" | "ramp" | "iris", "seed", "amount", "scale", "detail", "sides",
-// "texels", "mean"}), each to generate (halide/lensflare_generator.cpp ms_lensflare_texture)
-// into the texels at `start`, after the lens's own images, then scaled to that mean (when
-// given: the mean of the image it stands for, in the disc inscribed in its centred square).
+// "dirt" | "glint" | "ramp" | "iris" | "field" | "measured", "seed", "amount", "scale",
+// "detail", "sides", "texels", "mean"; "measured": an image's statistics, "centres", "ellipse",
+// "profile", "detail", "chroma", "specks", tools/measure/texture_stats.py), each to generate
+// (halide/lensflare_generator.cpp ms_lensflare_texture) into the texels at `start`, after the
+// lens's own images, then scaled to that mean (when given: the mean of the image it stands
+// for, in the disc inscribed in its centred square, or in the part of it ("mean_radius") an
+// element shows).
 #define MS_LENS_MAX_GENERATED 16
 typedef struct {
     int kind; // GLARE_TEXTURE_*; -1: an image written in the element itself (its node)
     double seed, amount, scale, detail;
     double edge_x, edge_y; // "field": its fade to the edges (fractions of the half side)
     int sides, width, height;
-    double mean; // > 0: the texels' mean (over the channels) wanted
+    double mean;              // > 0: the texels' mean (over the channels) wanted
+    double mean_radius;       // where: the disc about the centre, 1 the inscribed one
+    float stats[GLARE_STATS]; // "measured": the image's statistics (glare_layout.h)
     size_t start;
     int node, channels; // (an image in the element: its node, 1 or 3 channels)
 } MsLensTexture;
@@ -59,3 +70,8 @@ int ms_glare_style(const char *text, MsJson *nodes, int max_nodes, const MsGlare
 // `out` (as GLARE_TEX_START counts them; RGB, grey repeated); the generated ones are left to
 // the caller (`textures`' entries of kind >= 0).
 void ms_lens_texels(const MsJson *nodes, const MsLensTextures *textures, float *out);
+
+// Lens Flare's angular noises: the reference's measured draws, MS_NOISE_WORDS words as
+// halide/lensflare_noise_layout.h lays them out (lensflare_noise_draws.c), an input of the
+// ms_lensflare_draw kernel.
+extern const uint32_t ms_lens_noise_draws[];

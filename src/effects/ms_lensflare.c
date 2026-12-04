@@ -2,7 +2,8 @@
 // along the axis from the Pivot through the Hotspot (src/halide/lensflare_generator.cpp).
 //   - the lens (a JSON text, glare_style.c in lens mode): each element at pivot + center x
 //     (hotspot - pivot), sized by Scale Widths (x 1.375, Glare's size unit), scaled by its
-//     distance to the pivot as it asks, its brightness b -> b^(1 / Gamma); the elements at
+//     distance to the pivot as it asks, its brightness x its colours v -> v^(1 / Gamma), then
+//     x Color and saturated by Saturation (glare_style.c lit(), ms_lens_colour); the elements at
 //     the hotspot (center 1) by the Hotspot settings, the others by the Other ones, the rays
 //     also by the Rays ones
 //   - the Center and Edge Triggers: the whole flare brighter and wider when the hotspot is
@@ -11,13 +12,14 @@
 //     Diffraction Glow: its edges near the hotspot glow
 //   - the Atmosphere: the elements (but those that ignore it) x a noise over the frame,
 //     changing over time (MillSaph's own noise)
-//   - the finish: Brightness x Color, Hue Shift, Saturation, Blur Flare; screened over (or
+//   - the finish: Brightness, Hue Shift, Blur Flare; screened over (or
 //     added to) the Source x Bg Brightness, or alone; Tint Bg Whites, Affect Alpha
 // The Preset menu picks one of MillSaph's own lenses (presets/lensflare) instead of the Lens
 // text. Scale Widths, Blur Flare and the triggers' sizes are "normalised" values, so hosts show
 // them in pixels; Hotspot and Pivot are positions.
 
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +33,7 @@
 #include "effects/input.h"
 #include "effects/pixels.h"
 #include "engine/engine.h"
+#include "halide/lensflare_noise_layout.h"
 #include "lensflare_presets.h" // (generated from presets/lensflare)
 
 // Inputs: clip, label in the host, value where there is no image, optional, mask.
@@ -42,42 +45,6 @@ enum { SOURCE, OCCLUSION };
 
 static const char *const combine_entries[] = {"Screen", "Add", "Flare Only"};
 static const char *const occlusion_entries[] = {"None", "Luma", "Alpha"};
-
-// MillSaph's default lens: a warm glow and star at the hotspot, a streak, ghosts along the
-// axis (discs, rings, a hexagon), a wide faint ring past the pivot, and the lens's dirt lit
-// around the hotspot (MillSaph's own texture).
-static const char default_lens[] =
-    "{\"elements\": [\n"
-    " {\"type\": \"blob\", \"name\": \"Glow\", \"center\": 1, \"size\": 1.2, \"brightness\": 0.35,"
-    " \"colors\": [1, 0.85, 0.7]},\n"
-    " {\"type\": \"blob\", \"name\": \"Core\", \"center\": 1, \"size\": 0.25, \"brightness\": 0.9,"
-    " \"colors\": [1, 0.97, 0.92]},\n"
-    " {\"type\": \"rays\", \"name\": \"Star\", \"center\": 1, \"size\": 0.9, \"brightness\": 0.2,"
-    " \"ray_number\": 12, \"ray_width\": 0.015, \"color\": [1, 0.92, 0.85]},\n"
-    " {\"type\": \"rays\", \"name\": \"Streak\", \"center\": 1, \"size\": 2.5, \"brightness\": "
-    "0.12,"
-    " \"ray_number\": 2, \"ray_width\": 0.006, \"color\": [0.75, 0.85, 1]},\n"
-    " {\"type\": \"spot\", \"name\": \"Ghost 1\", \"center\": 0.55, \"size\": 0.12,"
-    " \"brightness\": 0.1, \"radii\": [0, 0.8, 1],"
-    " \"colors\": [0.6, 0.8, 1, 0.7, 0.9, 1, 0.4, 0.6, 1]},\n"
-    " {\"type\": \"ring\", \"name\": \"Ghost Ring\", \"center\": 0.25, \"size\": 0.3,"
-    " \"brightness\": 0.06, \"radii\": [0.8, 0.95, 1], \"colors\": [0, 0, 0, 1, 0.8, 0.5, 0, 0, "
-    "0]},\n"
-    " {\"type\": \"blob\", \"name\": \"Ghost 2\", \"center\": -0.3, \"size\": 0.35,"
-    " \"brightness\": 0.06, \"colors\": [0.6, 1, 0.7]},\n"
-    " {\"type\": \"fancy_spot\", \"name\": \"Hexagon\", \"center\": -0.7, \"size\": 0.22,"
-    " \"brightness\": 0.08, \"n_sides\": 6, \"roundness\": 0.15, \"blur_gradient\": 0.2,"
-    " \"radii\": [0, 1], \"colors\": [0.5, 0.6, 1, 0.8, 0.7, 1]},\n"
-    " {\"type\": \"blob\", \"name\": \"Ghost 3\", \"center\": -1.1, \"size\": 0.18,"
-    " \"brightness\": 0.07, \"colors\": [1, 0.6, 0.4], \"scale_brightness_by_dist\": 0.5},\n"
-    " {\"type\": \"ring\", \"name\": \"Halo\", \"center\": -1.5, \"size\": 0.7, \"brightness\": "
-    "0.03,"
-    " \"radii\": [0.85, 0.95, 1], \"colors\": [0, 0, 0, 0.8, 0.9, 1, 0, 0, 0],"
-    " \"offset_stretch_by_dist\": 0.3},\n"
-    " {\"type\": \"blob\", \"name\": \"Lens Dirt\", \"center\": 1, \"size\": 1.0,"
-    " \"brightness\": 0.18, \"colors\": [1, 0.95, 0.9], \"image\": {\"generate\": \"dirt\","
-    " \"seed\": 1}, \"image_absolute_position_p\": 1, \"image_absolute_size_p\": 1}\n"
-    "]}\n";
 
 enum {
     PRESET,
@@ -164,9 +131,11 @@ static const MsParam params[] = {
     [PRESET] = {.type = MS_PARAM_CHOICE,
                 .name = "preset",
                 .label = "Preset",
-                .hint = "The lens: the Lens text, or one of MillSaph's presets.",
+                .hint = "The lens: the Lens text, or one of MillSaph's first lenses (kept for the "
+                        "scripts using them).",
                 .entries = ms_lensflare_preset_menu,
-                .entry_count = ARRAY_SIZE(ms_lensflare_preset_menu)},
+                .entry_count = ARRAY_SIZE(ms_lensflare_preset_menu),
+                .hidden = 1},
     [EDIT_LENS] = {.type = MS_PARAM_BUTTON,
                    .name = "edit_lens",
                    .label = "Edit Lens",
@@ -179,9 +148,16 @@ static const MsParam params[] = {
               .hint = "The flare's elements, as JSON text: {\"elements\": [...]}, each a blob, "
                       "spot, ring, rays, polar_flare or fancy_spot at `center` along the axis "
                       "(1: the hotspot, 0: the pivot).",
-              .def_text = default_lens},
-    MS_WIDTH(SCALE_WIDTHS, "scale_widths", "Scale Widths", "The size of the flare's elements.",
-             0.21, 1.0),
+              .def_text = ms_lensflare_default_lens},
+    [SCALE_WIDTHS] = {.type = MS_PARAM_WIDTH,
+                      .name = "scale_widths",
+                      .label = "Scale Widths",
+                      .hint = "The size of the flare's elements.",
+                      .def = 0.21,
+                      .min = 0.0,
+                      .max = MS_UNBOUNDED,
+                      .display_max = 1.0,
+                      .kept = 1},
     [REL_HEIGHTS] = {.type = MS_PARAM_DOUBLE,
                      .name = "rel_heights",
                      .label = "Rel Heights",
@@ -197,14 +173,16 @@ static const MsParam params[] = {
                  .label = "Hotspot",
                  .hint = "Where the light is: the flare's elements lie on the line from the "
                          "Pivot through it.",
-                 .def = 0.2778},
-    [HOTSPOT_Y] = {.type = MS_PARAM_POINT_Y, .name = "hotspot_y", .def = 0.6173},
+                 .def = 0.2778,
+                 .kept = 1},
+    [HOTSPOT_Y] = {.type = MS_PARAM_POINT_Y, .name = "hotspot_y", .def = 0.6173, .kept = 1},
     [PIVOT] = {.type = MS_PARAM_POINT,
                .name = "pivot",
                .label = "Pivot",
                .hint = "The lens's centre: the flare's axis goes through it.",
-               .def = 0.5},
-    [PIVOT_Y] = {.type = MS_PARAM_POINT_Y, .name = "pivot_y", .def = 0.5},
+               .def = 0.5,
+               .kept = 1},
+    [PIVOT_Y] = {.type = MS_PARAM_POINT_Y, .name = "pivot_y", .def = 0.5, .kept = 1},
     MS_RELATIVE(BRIGHTNESS, "brightness", "Brightness", "Scales the brightness of the flare.", 1.0),
     MS_COLOUR(COLOR, "color", "Color", "Scales the color of the flare."),
     [GAMMA] = {.type = MS_PARAM_DOUBLE,
@@ -256,7 +234,7 @@ static const MsParam params[] = {
     MS_COLOUR(OTHER_COLOR, "other_color", "Other Color",
               "Scales the color of the elements away from the hotspot."),
     MS_RELATIVE(OTHER_WIDTH, "other_width", "Other Width",
-                "Scales the size of the elements away from the hotspot.", 1.0),
+                "Scales the size of the elements away from the hotspot (not the rays).", 1.0),
     MS_FRACTION(BG_BRIGHTNESS, "bg_brightness", "Bg Brightness",
                 "Scales the Source under the flare.", 1.0),
     [COMBINE] = {.type = MS_PARAM_CHOICE,
@@ -270,7 +248,14 @@ static const MsParam params[] = {
                         .name = "tint_bg_whites",
                         .label = "Tint Bg Whites",
                         .hint = "Tints the Source by the flare's color where the flare is."},
-    MS_FRACTION(AFFECT_ALPHA, "affect_alpha", "Affect Alpha", "Adds the flare to the alpha.", 0.0),
+    [AFFECT_ALPHA] = {.type = MS_PARAM_DOUBLE,
+                      .name = "affect_alpha",
+                      .label = "Affect Alpha",
+                      .hint = "Adds the flare to the alpha.",
+                      .min = 0.0,
+                      .max = 1.0,
+                      .display_max = 1.0,
+                      .kept = 1},
     MS_DISTANCE(EDGE_WIDTH, "edge_width", "Edge Width",
                 "The Edge Triggers act when the hotspot is closer than this to the frame's edges.",
                 0.15),
@@ -343,7 +328,8 @@ static const MsParam params[] = {
                             .name = "enable_motion_blur",
                             .label = "Enable Motion Blur",
                             .hint = "Blurs the flare along its elements' motion when the hotspot "
-                                    "or the pivot moves (animated)."},
+                                    "or the pivot moves (animated).",
+                            .kept = 1},
     [SHUTTER_ANGLE] = {.type = MS_PARAM_DOUBLE,
                        .name = "shutter_angle",
                        .label = "Shutter Angle",
@@ -352,7 +338,8 @@ static const MsParam params[] = {
                        .def = 180.0,
                        .min = 0.0,
                        .max = 360.0,
-                       .display_max = 360.0},
+                       .display_max = 360.0,
+                       .kept = 1},
     MS_SHOW(SHOW_SCALE_WIDTHS, "ShowScaleWidths", "Show Scale Widths"),
     MS_SHOW(SHOW_HOTSPOT, "ShowHotspot", "Show Hotspot"),
     MS_SHOW(SHOW_PIVOT, "ShowPivot", "Show Pivot"),
@@ -364,18 +351,23 @@ static const MsParam params[] = {
 
 // One render: images and settings of the kernels.
 typedef struct {
-    MsImage *source, *occluder, *rows, *noise_rows, *texels, *visible, *flare, *glowed, *output;
-    int from, invert, count, blur, combine, tint;
+    MsImage *source, *occluder, *rows, *noise_rows, *texels, *draws, *visible, *flare, *glowed,
+        *output;
+    int from, invert, count, noise_count, blur, combine, tint;
     int sizes[GLARE_DRAW_LISTS]; // the rows drawn, by how (GLARE_DRAW_*): list k's size
-    int spot[2], square;         // the occlusion's square: its centre pixel, its half side
+    float spot[3];               // the occlusion's disc: its centre, its radius (pixels)
+    int square;                  // the half side of the square of pixels it may cover
+    int origin[4];  // the first pixel of the part of the occluder it reads, the image's size
+    float shown[4]; // the occlusion's result: how much shows, the hotspot's shift (x, y), 1
     float gain[3], hue, saturation, blur_frac, bg, affect_alpha;
     float occluded_bright, occluded_width; // Occlusion Scale Brightness, Widths, minus 1
+    float tex_gamma, tex_saturation;       // 1 / Gamma, Saturation (the images' texels)
     float flicker_amp, flicker_z, flicker_dead, flicker_scale; // (ms_lensflare_finish)
     // the Atmosphere (draw)
     MsAtmosphere atmosphere;
     // the Diffraction Glow (glowed: NULL without)
-    float glow_at[2], reach, edge_frac, glow_frac, glow_gain[3];
-    int edge, glow_blur;
+    float glow_at[2], reach, glow_frac, frame_edge, glow_gain[3];
+    int glow_blur;
 } Job;
 
 // The samples of each row's profile in ms_lensflare_draw's table: 16384 (a sample every 0.25
@@ -386,36 +378,43 @@ static int profile_samples(int rows) {
     return budget > 16384 ? 16384 : budget < 1024 ? 1024 : budget;
 }
 
-// The occlusion at the hotspot, the elements drawn, the finish; on `api`.
+// The occlusion at the hotspot (before the rows: they follow its shift); on `api`.
+static int run_occlusion(MsApi api, void *user) {
+    const Job *j = user;
+    return MS_KERNEL(MS_K_LENSFLARE_OCCLUSION, api, MS_IMAGE("occluder", j->occluder),
+                     MS_INT("from", j->from), MS_INT("invert", j->invert),
+                     MS_FLOAT("centre_x", j->spot[0]), MS_FLOAT("centre_y", j->spot[1]),
+                     MS_FLOAT("radius", j->spot[2]), MS_INT("reach", j->square),
+                     MS_INT("origin_x", j->origin[0]), MS_INT("origin_y", j->origin[1]),
+                     MS_INT("image_width", j->origin[2]), MS_INT("image_height", j->origin[3]),
+                     MS_IMAGE("visible", j->visible));
+}
+
+// The elements drawn, the Diffraction Glow, the finish; on `api`.
 static int run(MsApi api, void *user) {
     const Job *j = user;
-    int status = MS_KERNEL(MS_K_LENSFLARE_OCCLUSION, api, MS_IMAGE("occluder", j->occluder),
-                           MS_INT("from", j->from), MS_INT("invert", j->invert),
-                           MS_INT("hotspot_x", j->spot[0]), MS_INT("hotspot_y", j->spot[1]),
-                           MS_INT("reach", j->square), MS_IMAGE("visible", j->visible));
-    if (status == 0)
-        status =
-            MS_KERNEL(MS_K_LENSFLARE_DRAW, api, MS_IMAGE("rows", j->rows),
-                      MS_IMAGE("noise_rows", j->noise_rows), MS_INT("plain", j->sizes[0]),
-                      MS_INT("shadowed", j->sizes[1]), MS_INT("special", j->sizes[2]),
-                      MS_INT("special_shadowed", j->sizes[3]), MS_IMAGE("texels", j->texels),
-                      MS_IMAGE("visible", j->visible), MS_INT("count", j->count > 0 ? j->count : 1),
-                      MS_INT("samples", profile_samples(j->count)),
-                      MS_FLOAT("amp", j->atmosphere.amp), MS_FLOAT("freq", j->atmosphere.freq),
-                      MS_FLOAT("persistence", j->atmosphere.persistence),
-                      MS_FLOAT("z", j->atmosphere.z), MS_INT("octaves", j->atmosphere.octaves),
-                      MS_FLOAT("occluded_bright", j->occluded_bright),
-                      MS_FLOAT("occluded_width", j->occluded_width), MS_IMAGE("flare", j->flare));
+    int status = MS_KERNEL(
+        MS_K_LENSFLARE_DRAW, api, MS_IMAGE("rows", j->rows), MS_IMAGE("noise_rows", j->noise_rows),
+        MS_INT("plain", j->sizes[0]), MS_INT("shadowed", j->sizes[1]),
+        MS_INT("special", j->sizes[2]), MS_INT("special_shadowed", j->sizes[3]),
+        MS_IMAGE("texels", j->texels), MS_IMAGE("noise_draws", j->draws),
+        MS_IMAGE("visible", j->visible), MS_INT("count", j->count > 0 ? j->count : 1),
+        MS_INT("samples", profile_samples(j->count)), MS_FLOAT("amp", j->atmosphere.amp),
+        MS_FLOAT("freq", j->atmosphere.freq), MS_FLOAT("persistence", j->atmosphere.persistence),
+        MS_FLOAT("z", j->atmosphere.z), MS_INT("octaves", j->atmosphere.octaves),
+        MS_FLOAT("occluded_bright", j->occluded_bright),
+        MS_FLOAT("occluded_width", j->occluded_width), MS_FLOAT("tex_gamma", j->tex_gamma),
+        MS_FLOAT("tex_saturation", j->tex_saturation), MS_IMAGE("flare", j->flare));
     if (status == 0 && j->glowed)
-        status = MS_KERNEL(MS_K_LENSFLARE_GLOW, api, MS_IMAGE("flare", j->flare),
-                           MS_IMAGE("occluder", j->occluder), MS_INT("from", j->from),
-                           MS_INT("invert", j->invert), MS_IMAGE("visible", j->visible),
-                           MS_FLOAT("hotspot_x", j->glow_at[0]),
-                           MS_FLOAT("hotspot_y", j->glow_at[1]), MS_INT("edge", j->edge),
-                           MS_FLOAT("edge_frac", j->edge_frac), MS_FLOAT("reach", j->reach),
-                           MS_INT("blur", j->glow_blur), MS_FLOAT("blur_frac", j->glow_frac),
-                           MS_FLOAT("gain_r", j->glow_gain[0]), MS_FLOAT("gain_g", j->glow_gain[1]),
-                           MS_FLOAT("gain_b", j->glow_gain[2]), MS_IMAGE("output", j->glowed));
+        status =
+            MS_KERNEL(MS_K_LENSFLARE_GLOW, api, MS_IMAGE("flare", j->flare),
+                      MS_IMAGE("occluder", j->occluder), MS_INT("from", j->from),
+                      MS_INT("invert", j->invert), MS_IMAGE("visible", j->visible),
+                      MS_FLOAT("hotspot_x", j->glow_at[0]), MS_FLOAT("hotspot_y", j->glow_at[1]),
+                      MS_FLOAT("reach", j->reach), MS_INT("blur", j->glow_blur),
+                      MS_FLOAT("blur_frac", j->glow_frac), MS_FLOAT("frame_edge", j->frame_edge),
+                      MS_FLOAT("gain_r", j->glow_gain[0]), MS_FLOAT("gain_g", j->glow_gain[1]),
+                      MS_FLOAT("gain_b", j->glow_gain[2]), MS_IMAGE("output", j->glowed));
     if (status != 0)
         return status;
     return MS_KERNEL(
@@ -429,10 +428,6 @@ static int run(MsApi api, void *user) {
         MS_FLOAT("flicker_dead", j->flicker_dead), MS_FLOAT("flicker_scale", j->flicker_scale),
         MS_IMAGE("output", j->output));
 }
-
-// The 3-box blur's total radius for a gaussian of sigma s (each box of radius r has the
-// variance r (r + 1) / 3).
-static double box_total(double s) { return 1.5 * (sqrt(1.0 + 4.0 * fmax(s, 0.0) * s) - 1.0); }
 
 // MillSaph's textures generated by the last renders (the same settings: the same texels),
 // shared by the renders (a lock), the oldest replaced.
@@ -449,7 +444,8 @@ static int same_texture(const MsLensTexture *a, const MsLensTexture *b) {
     return a->kind == b->kind && a->seed == b->seed && a->amount == b->amount &&
            a->scale == b->scale && a->detail == b->detail && a->sides == b->sides &&
            a->width == b->width && a->height == b->height && a->mean == b->mean &&
-           a->edge_x == b->edge_x && a->edge_y == b->edge_y;
+           a->mean_radius == b->mean_radius && a->edge_x == b->edge_x && a->edge_y == b->edge_y &&
+           !memcmp(a->stats, b->stats, sizeof a->stats);
 }
 
 // Texture t into `out` (its width x height x 3 floats): from the cache, or generated (on the
@@ -465,13 +461,14 @@ static int texture(const MsLensTexture *t, float *out) {
             return 0;
         }
     ms_mutex_unlock(&texture_lock);
-    MsImage image;
+    MsImage image, stats;
     ms_image(&image, out, (ptrdiff_t)t->width * 3, t->width, t->height, 3);
-    const int status = MS_KERNEL(MS_K_LENSFLARE_TEXTURE, MS_API_CPU, MS_INT("kind", t->kind),
-                                 MS_FLOAT("seed", t->seed), MS_FLOAT("amount", t->amount),
-                                 MS_FLOAT("scale", t->scale), MS_FLOAT("detail", t->detail),
-                                 MS_INT("sides", t->sides), MS_FLOAT("edge_x", t->edge_x),
-                                 MS_FLOAT("edge_y", t->edge_y), MS_IMAGE("texture", &image));
+    ms_image(&stats, t->stats, GLARE_STATS, GLARE_STATS, 1, 1);
+    const int status = MS_KERNEL(
+        MS_K_LENSFLARE_TEXTURE, MS_API_CPU, MS_INT("kind", t->kind), MS_FLOAT("seed", t->seed),
+        MS_FLOAT("amount", t->amount), MS_FLOAT("scale", t->scale), MS_FLOAT("detail", t->detail),
+        MS_INT("sides", t->sides), MS_FLOAT("edge_x", t->edge_x), MS_FLOAT("edge_y", t->edge_y),
+        MS_IMAGE("stats", &stats), MS_IMAGE("texture", &image));
     if (status == 0 && t->mean > 0.0) { // scaled to the mean wanted (where the lens shows it:
         double sum = 0.0; // in the disc inscribed in the texture), the image's it stands for
         size_t count = 0;
@@ -480,7 +477,7 @@ static int texture(const MsLensTexture *t, float *out) {
             for (int x = 0; x < t->width; ++x) {
                 const double dx = (x + 0.5 - 0.5 * t->width) / side;
                 const double dy = (y + 0.5 - 0.5 * t->height) / side;
-                if (dx * dx + dy * dy > 0.25)
+                if (dx * dx + dy * dy > 0.25 * t->mean_radius * t->mean_radius)
                     continue;
                 const float *p = out + ((size_t)y * t->width + x) * 3;
                 sum += (double)p[0] + p[1] + p[2];
@@ -546,7 +543,20 @@ static int edit_lens(MsHost *host, char *err, size_t err_size) {
     int ok = f && fputs(lens, f) >= 0;
     if (f)
         fclose(f);
-    const char *argv[] = {editor, "--in", in, "--out", out, NULL};
+    // The editor's preview framed as the node (as the reference's editor shows it): the hotspot
+    // and the pivot as fractions of the frame (y up), Scale Widths.
+    char hotspot[64] = "", pivot[64] = "", widths[32];
+    double frame[2];
+    if (host->frame_size && host->frame_size(host, frame) && frame[0] > 0 && frame[1] > 0) {
+        snprintf(hotspot, sizeof hotspot, "%.6g,%.6g", host->get_value(host, "hotspot") / frame[0],
+                 host->get_value(host, "hotspot_y") / frame[1]);
+        snprintf(pivot, sizeof pivot, "%.6g,%.6g", host->get_value(host, "pivot") / frame[0],
+                 host->get_value(host, "pivot_y") / frame[1]);
+    }
+    snprintf(widths, sizeof widths, "%.6g", host->get_value(host, params[SCALE_WIDTHS].name));
+    const char *argv[] = {editor,  "--in",     in,     "--out",
+                          out,     "--widths", widths, hotspot[0] ? "--hotspot" : NULL,
+                          hotspot, "--pivot",  pivot,  NULL};
     const int code = ok ? ms_run_program(argv) : -1;
     char *edited = NULL;
     if (code == 0) { // saved: the file's text
@@ -575,24 +585,33 @@ static int edit_lens(MsHost *host, char *err, size_t err_size) {
     return ok && code >= 0;
 }
 
-// A trigger's weight at distance d from where it acts most (radius: how far it reaches).
+// A trigger's weight at distance d from where it acts most (radius: how far it reaches):
+// (1 - d / radius)^falloff (one blob at the hotspot, its energy at Scale Brightness 3 vs 1:
+// 11 distances to the left, right, bottom, top edges and outside the frame, 12 from the pivot
+// along x, y and a diagonal, falloffs 0.4 to 4, radii 150 to 500 px: within 0.002)
 static double trigger(double d, double radius, double falloff) {
-    const double t = 1.0 - fmax(d, 0.0) / (1.034 * radius);
-    return radius > 0 && t > 0 ? 0.977 * pow(t, falloff) : 0.0;
+    const double t = 1.0 - fmax(d, 0.0) / radius;
+    return radius > 0 && t > 0 ? pow(t, falloff) : 0.0;
 }
 
 // The rows' settings from the values `v` (at the frame, or at a time of the motion blur) on
-// a frame of fw x fh pixels.
-static void lens_globals(const double *v, double fw, double fh, MsGlareGlobals *g) {
+// a frame of fw x fh pixels, the hotspot shifted by `shift` (the occlusion's).
+static void lens_globals(const double *v, double fw, double fh, const float *shift,
+                         MsGlareGlobals *g) {
     // The triggers: by the hotspot's distance to the pivot, and to the frame's nearest edge.
     // (the hotspot and the pivot one pixel higher than their values, as the reference draws
     // them)
-    const double hx = v[HOTSPOT], hy = v[HOTSPOT_Y] + 1.0, px = v[PIVOT], py = v[PIVOT_Y] + 1.0;
-    // The triggers' distances: on the frame squeezed to a square (y x width / height).
+    const double hx = v[HOTSPOT] + shift[0], hy = v[HOTSPOT_Y] + 1.0 + shift[1];
+    const double px = v[PIVOT], py = v[PIVOT_Y] + 1.0;
+    // The triggers' distances: on the frame squeezed to a square (y x width / height), from
+    // the hotspot's value 1.5 px right of and above it (to the pivot's value and to the frame's
+    // edges alike: left / right, bottom / top edges both 1.5 px off, the same at the pivot), the
+    // occlusion's shift included
     const double aspect = fh > 0 ? fw / fh : 1.0;
-    const double to_pivot = hypot(hx - px, (hy - py) * aspect);
+    const double tx = v[HOTSPOT] + shift[0] + 1.5, ty = v[HOTSPOT_Y] + shift[1] + 1.5;
+    const double to_pivot = hypot(tx - v[PIVOT], (ty - v[PIVOT_Y]) * aspect);
     // (outside the frame: the distance to its edge)
-    const double to_edge = fabs(fmin(fmin(hx, fw - hx), fmin(hy, fh - hy) * aspect));
+    const double to_edge = fabs(fmin(fmin(tx, fw - tx), fmin(ty, fh - ty) * aspect));
     const double wc = trigger(to_pivot, v[CENTER_RADIUS], v[CENTER_FALLOFF]);
     const double we = trigger(to_edge, v[EDGE_WIDTH], v[EDGE_FALLOFF]);
     *g = (MsGlareGlobals){
@@ -611,6 +630,8 @@ static void lens_globals(const double *v, double fw, double fh, MsGlareGlobals *
         .rays_gain = v[RAYS_BRIGHTNESS],
         .other_width = v[OTHER_WIDTH],
         .rays_rotate = v[RAYS_ROTATE],
+        .color = {v[COLOR], v[COLOR + 1], v[COLOR + 2]},
+        .saturation = v[SATURATION],
         .center_bright = (v[CENTER_SCALE_BRIGHTNESS] - 1.0) * wc,
         .center_width = (v[CENTER_SCALE_WIDTHS] - 1.0) * wc,
         .edge_bright = (v[EDGE_SCALE_BRIGHTNESS] - 1.0) * we,
@@ -628,21 +649,25 @@ static void frame_settings(const MsRender *r, Job *j) {
     j->from = r->connected[OCCLUSION] ? (int)v[OCCLUSION_FROM] : 0;
     j->invert = (int)v[INVERT_OCCLUSION];
     j->hue = (float)(v[HUE_SHIFT] - floor(v[HUE_SHIFT]));
-    j->saturation = (float)v[SATURATION];
+    j->saturation = 1.0f; // (Saturation and Color: on each element, ms_lens_colour)
     j->bg = (float)v[BG_BRIGHTNESS];
     j->combine = (int)v[COMBINE];
     j->tint = (int)v[TINT_BG_WHITES];
     j->affect_alpha = (float)v[AFFECT_ALPHA];
     j->blur = ms_whole_pixels(v[BLUR_FLARE], 1, &j->blur_frac);
-    // The occlusion: 1 - f^2, f the Occlusion input's mean over the square of half side
-    // floor(0.7 Occlusion Softness) pixels (1 at its default, 0.0028 x the frame's width at
-    // 512) around the hotspot's pixel (exact in ninths at the default softness on half
-    // planes, horizontal or vertical, inverted or not, and on a 2 px disc; within 1 % on
-    // half planes at softness 0, 5 and 20). Occlusion Scale Brightness, Widths: per
-    // element, as the triggers (ms_lensflare_draw).
-    j->spot[0] = (int)floor(fmin(fmax(v[HOTSPOT], -1e6), 1e6));
-    j->spot[1] = (int)floor(fmin(fmax(v[HOTSPOT_Y], -1e6), 1e6));
-    j->square = (int)fmin(floor(0.7 * fmax(v[OCCLUSION_SOFTNESS], 0.0) + 1e-3), 1024.0);
+    // The occlusion: 1 - f^2, f the Occlusion input's mean over the disc of radius Occlusion
+    // Softness (at least half a pixel) centred half a pixel right of and above the hotspot
+    // (vertical and horizontal half planes 1.4 to 40 pixels away at softness 2 to 80 at HD:
+    // the radius within 3 % of the softness). The hotspot then moves to the centroid of the
+    // disc's visible part (the elements along the axis by their distance, the triggers and the
+    // Diffraction Glow with it; half planes and a disc at softness 20 to 80, elements at
+    // center -1 to 2: the shifts within 1 %). Occlusion Scale Brightness, Widths: per element,
+    // as the triggers (ms_lensflare_draw).
+    const double soft = fmin(fmax(v[OCCLUSION_SOFTNESS], 0.5), 1024.0);
+    j->spot[0] = (float)(fmin(fmax(v[HOTSPOT], -1e6), 1e6) + 0.5);
+    j->spot[1] = (float)(fmin(fmax(v[HOTSPOT_Y], -1e6), 1e6) + 0.5);
+    j->spot[2] = (float)soft;
+    j->square = (int)ceil(soft) + 1;
     // Flicker (fitted on the reference's statistics: sd 0.18 x Amp at Randomness 0, frame to
     // frame correlation 0.66 at Speed 1, at Randomness r a dead zone of 0.175 r (44 % of the
     // frames unchanged at 0.6) and a scale (1 - r)^0.87; MillSaph's own noise, its own
@@ -653,8 +678,10 @@ static void frame_settings(const MsRender *r, Job *j) {
     j->flicker_scale = (float)pow(fmax(1.0 - v[FLICKER_RANDOMNESS], 0.0), 0.87);
     j->occluded_bright = (float)(v[OCCLUSION_SCALE_BRIGHTNESS] - 1.0);
     j->occluded_width = (float)(v[OCCLUSION_SCALE_WIDTHS] - 1.0);
+    j->tex_gamma = (float)(v[GAMMA] > 0 ? 1.0 / v[GAMMA] : 1.0);
+    j->tex_saturation = (float)v[SATURATION];
     for (int c = 0; c < 3; ++c)
-        j->gain[c] = (float)(v[BRIGHTNESS] * v[COLOR + c]);
+        j->gain[c] = (float)v[BRIGHTNESS];
 }
 
 // The Motion Blur: the elements at `samples` times spread evenly over the shutter (Shutter
@@ -684,9 +711,9 @@ static int motion_samples(const MsRender *r, double *shutter) {
 // The lens's rows at each of the motion blur's times (glare_style.c), one after the other
 // (their shadows' references and gains made so), into `rows`, the lens's JSON tree in `nodes`
 // and its images and textures in `textures` (the frame's own sample's); returns how many, or
-// -1 if `lens` is not a lens.
-static int build_rows(const MsRender *r, const char *lens, MsJson *nodes, int max_nodes,
-                      float (*rows)[GLARE_FIELDS], MsLensTextures *textures) {
+// -1 if `lens` is not a lens. The hotspot shifted by `shift` (the occlusion's, at the frame).
+static int build_rows(const MsRender *r, const char *lens, const float *shift, MsJson *nodes,
+                      int max_nodes, float (*rows)[GLARE_FIELDS], MsLensTextures *textures) {
     double shutter;
     const int samples = motion_samples(r, &shutter);
     int count = 0;
@@ -697,7 +724,7 @@ static int build_rows(const MsRender *r, const char *lens, MsJson *nodes, int ma
         if (samples > 1 && r->values_at(r, r->time + shutter * ((k + 0.5) / samples - 0.5), at))
             vk = at;
         MsGlareGlobals g;
-        lens_globals(vk, r->frame_width, r->frame_height, &g);
+        lens_globals(vk, r->frame_width, r->frame_height, shift, &g);
         MsLensTextures again = {.count = 0}; // (the same as the frame's)
         // (the rows left shared by the samples left: a lens's elements and their shadows' rows,
         // more than GLARE_MAX_ELEMENTS without the motion blur, Laser Web's 260 + 252)
@@ -720,20 +747,35 @@ static int build_rows(const MsRender *r, const char *lens, MsJson *nodes, int ma
 // The noisy rows' noises (radius noise, noise_brightness, the rays' streaks: the lens's
 // alone), computed once for each different one (the motion blur's times share them): the
 // noise rows, each noisy row's GLARE_NOISE_SLOT.
-static int same_noises(const float *a, const float *b) {
-    const size_t polar = (GLARE_NB_BLUR + 1 - GLARE_RN_OCTAVES) * sizeof(float);
-    const size_t streaks = (GLARE_STREAK_SEED + 1 - GLARE_STREAK_AMP) * sizeof(float);
-    return !memcmp(a + GLARE_RN_OCTAVES, b + GLARE_RN_OCTAVES, polar) &&
-           !memcmp(a + GLARE_STREAK_AMP, b + GLARE_STREAK_AMP, streaks);
+static int same_polar(const float *a, const float *b) {
+    const size_t polar = (GLARE_NB_ZY + 1 - GLARE_RN_OCTAVES) * sizeof(float);
+    return !memcmp(a + GLARE_RN_OCTAVES, b + GLARE_RN_OCTAVES, polar);
 }
 
-static void share_noises(float (*rows)[GLARE_FIELDS], int count,
-                         float (*noise_rows)[GLARE_FIELDS]) {
+static int same_noises(const float *a, const float *b) {
+    const size_t streaks = (GLARE_STREAK_SEED + 1 - GLARE_STREAK_AMP) * sizeof(float);
+    const size_t waves = (GLARE_WAVE_WIDTH + 1 - GLARE_WAVE) * sizeof(float);
+    return same_polar(a, b) && a[GLARE_NOISE_REPEATS] == b[GLARE_NOISE_REPEATS] &&
+           !memcmp(a + GLARE_STREAK_AMP, b + GLARE_STREAK_AMP, streaks) &&
+           (a[GLARE_WAVE_BLUR] == 0 || (!memcmp(a + GLARE_WAVE, b + GLARE_WAVE, waves) &&
+                                        a[GLARE_WAVE_NOISE] == b[GLARE_WAVE_NOISE]));
+}
+
+// (a polar flare's noises across each of its sector's repeats; an element with the same noises
+// as the noisy element before it: across that one's repeats, but with its waves in them
+// (GLARE_WAVE_BLUR): its own). Returns how many noise rows (at least 1: row 0, of 0 without).
+static int share_noises(float (*rows)[GLARE_FIELDS], int count, float (*noise_rows)[GLARE_FIELDS]) {
     int noises = 0;
+    const float *before = NULL;
     for (int e = 0; e < count; ++e) {
         float *row = rows[e];
-        if (!(row[GLARE_RN_OCTAVES] > 0 || row[GLARE_NB] != 0 || row[GLARE_STREAK_AMP] != 0))
+        if (!(row[GLARE_RN_OCTAVES] > 0 || row[GLARE_NB] != 0 || row[GLARE_STREAK_AMP] != 0 ||
+              row[GLARE_WAVE_BLUR] != 0))
             continue;
+        row[GLARE_NOISE_REPEATS] = before && same_polar(before, row) && row[GLARE_WAVE_BLUR] == 0
+                                       ? before[GLARE_NOISE_REPEATS]
+                                       : row[GLARE_REPEATS];
+        before = row;
         int k = 0;
         while (k < noises && !same_noises(noise_rows[k], row))
             ++k;
@@ -741,6 +783,7 @@ static void share_noises(float (*rows)[GLARE_FIELDS], int count,
             memcpy(noise_rows[noises++], row, sizeof *noise_rows);
         row[GLARE_NOISE_SLOT] = (float)(k < noises ? k : 0);
     }
+    return noises > 0 ? noises : 1;
 }
 
 // The lens's images and MillSaph's textures it asks for: their texels, GLARE_TEXEL_ROW floats
@@ -774,8 +817,10 @@ static float *lens_texels(const MsRender *r, const MsJson *nodes, MsLensTextures
 // their sizes), one after the other, then the shadows' rows (their references renumbered).
 // Returns 0 without the memory.
 static int sort_rows(float (*rows)[GLARE_FIELDS], int count, int sizes[GLARE_DRAW_LISTS]) {
-    float (*sorted)[GLARE_FIELDS] = calloc(GLARE_MAX_ROWS, sizeof *sorted);
-    int *at = malloc(GLARE_MAX_ROWS * sizeof(int)), n = 0;
+    // (all `count` rows land in `sorted`, the undrawn last: the rows past them stay 0)
+    const size_t room = count > 0 ? (size_t)count : 1;
+    float (*sorted)[GLARE_FIELDS] = malloc(room * sizeof *sorted);
+    int *at = malloc(room * sizeof(int)), n = 0;
     if (!sorted || !at) {
         free(sorted);
         free(at);
@@ -786,7 +831,8 @@ static int sort_rows(float (*rows)[GLARE_FIELDS], int count, int sizes[GLARE_DRA
             const int drawn = rows[e][GLARE_R] > 0 && rows[e][GLARE_HIDDEN] == 0;
             const int special = rows[e][GLARE_RN_OCTAVES] > 0 || rows[e][GLARE_NB] != 0 ||
                                 rows[e][GLARE_TEX] != 0 || rows[e][GLARE_TN_AMP] != 0 ||
-                                rows[e][GLARE_STREAK_AMP] != 0 || rows[e][GLARE_IRREGULAR] != 0;
+                                rows[e][GLARE_STREAK_AMP] != 0 || rows[e][GLARE_IRREGULAR] != 0 ||
+                                rows[e][GLARE_WAVE_BLUR] != 0;
             const int kind = !drawn ? GLARE_DRAW_LISTS
                                     : (special ? GLARE_DRAW_SPECIAL : GLARE_DRAW_PLAIN) +
                                           (rows[e][GLARE_SHADOW_ROW] > 0);
@@ -800,27 +846,31 @@ static int sort_rows(float (*rows)[GLARE_FIELDS], int count, int sizes[GLARE_DRA
     for (int e = 0; e < n; ++e)
         if (sorted[e][GLARE_SHADOW_ROW] > 0)
             sorted[e][GLARE_SHADOW_ROW] = (float)(at[(int)sorted[e][GLARE_SHADOW_ROW] - 1] + 1);
-    memcpy(rows, sorted, sizeof *sorted * GLARE_MAX_ROWS);
+    memcpy(rows, sorted, sizeof *sorted * (size_t)n);
     free(sorted);
     free(at);
     return 1;
 }
 
-// The Diffraction Glow (fitted on 15 occluders and settings at 512 x 512, ~5 % L2): the
-// Occlusion input blurred (sigma 0.218 x Occlusion Softness), its gradient's length x
-// exp(-(d / (1.937 Glow Radius))^1.7), d the distance to the hotspot (as drawn, one pixel
-// higher), blurred (sigma 0.365 x Glow Width), x 45.2 Diffraction Glow x Glow Color x the
-// Hotspot Bright and Color x how much of the flare shows. Glow Radius 0: the whole edges.
-// Returns 1 when there is one.
-static int glow_settings(const double *v, Job *j) {
-    j->edge = ms_whole_pixels(box_total(0.218 * v[OCCLUSION_SOFTNESS]), 1, &j->edge_frac);
-    j->glow_blur = ms_whole_pixels(box_total(0.365 * v[GLOW_WIDTH]), 1, &j->glow_frac);
+// The Diffraction Glow (half planes, discs, frame-wide occluders at 960 to 3840 pixels wide,
+// Glow Width 1 to 400, Glow Radius 0 to 400): the Occlusion input's gradient's length (not
+// softened), plus 1.5 w / (w + 2.2) x the occluder along the frame's top row and right column
+// (w: Glow Width; its light inside the frame 1.47 x an edge's at Glow Width 96, 0.97 x at 4),
+// x (1 - d / (4.62 Glow Radius))^2 (0 beyond; Glow Radius 0: 1), d the distance to the
+// hotspot; blurred by 3 boxes of total radius Glow Width (mirrored at the frame's edges);
+// x 0.1 x the frame's width x Diffraction Glow x Glow Color x the Hotspot Bright and Color x
+// how much of the flare shows. Returns 1 when there is one.
+static int glow_settings(const double *v, double frame_width, Job *j) {
+    j->glow_blur = ms_whole_pixels(v[GLOW_WIDTH], 1, &j->glow_frac);
+    j->frame_edge = (float)(1.5 * fmax(v[GLOW_WIDTH], 0.0) / (fmax(v[GLOW_WIDTH], 0.0) + 2.2));
     j->glow_at[0] = (float)v[HOTSPOT];
-    j->glow_at[1] = (float)(v[HOTSPOT_Y] + 1.0);
-    j->reach = (float)(1.937 * v[GLOW_RADIUS]);
+    j->glow_at[1] = (float)v[HOTSPOT_Y];
+    j->reach = (float)(4.62 * v[GLOW_RADIUS]);
+    double gain[3];
     for (int c = 0; c < 3; ++c)
-        j->glow_gain[c] = (float)(45.23 * v[DIFFRACTION_GLOW] * v[GLOW_COLOR + c] *
-                                  v[HOTSPOT_BRIGHT] * v[HOTSPOT_COLOR + c]);
+        gain[c] = 0.1 * frame_width * v[DIFFRACTION_GLOW] * v[GLOW_COLOR + c] * v[HOTSPOT_BRIGHT] *
+                  v[HOTSPOT_COLOR + c] * v[COLOR + c];
+    ms_lens_saturate(v[SATURATION], gain, j->glow_gain); // (x Color, saturated: as an element)
     return j->from && v[DIFFRACTION_GLOW] > 0;
 }
 
@@ -835,15 +885,16 @@ static int draw(const MsRender *r, Job *j, float (*rows)[GLARE_FIELDS],
     if (!block)
         return ms_out_of_memory(r);
     ms_parts(block, floats, ARRAY_SIZE(floats), part);
-    float visible[4] = {1, 1, 1, 1};
-    MsImage source, occluder, rows_image, noise_image, texels_image, visible_image, flare_image,
-        glowed_image, output;
+    MsImage source, occluder, rows_image, noise_image, texels_image, draws_image, visible_image,
+        flare_image, glowed_image, output;
     ms_input_image(&source, r, SOURCE);
-    ms_image(&rows_image, &rows[0][0], GLARE_FIELDS, GLARE_FIELDS, GLARE_MAX_ROWS, 1);
-    ms_image(&noise_image, &noise_rows[0][0], GLARE_FIELDS, GLARE_FIELDS, GLARE_MAX_ELEMENTS, 1);
+    // (the rows and noise rows in use alone: uploaded at each render)
+    ms_image(&rows_image, &rows[0][0], GLARE_FIELDS, GLARE_FIELDS, j->count > 0 ? j->count : 1, 1);
+    ms_image(&noise_image, &noise_rows[0][0], GLARE_FIELDS, GLARE_FIELDS, j->noise_count, 1);
     ms_image(&texels_image, texels, GLARE_TEXEL_ROW, GLARE_TEXEL_ROW,
              texel_rows > 0 ? texel_rows : 1, 1);
-    ms_image(&visible_image, visible, 4, 1, 1, 4);
+    ms_image_uint(&draws_image, ms_lens_noise_draws, MS_NOISE_WORDS, MS_NOISE_WORDS, 1);
+    ms_image(&visible_image, j->shown, 4, 1, 1, 4);
     ms_image(&flare_image, part[0], (ptrdiff_t)w * 4, w, h, 4);
     if (glow)
         ms_image(&glowed_image, part[1], (ptrdiff_t)w * 4, w, h, 4);
@@ -855,18 +906,71 @@ static int draw(const MsRender *r, Job *j, float (*rows)[GLARE_FIELDS],
     j->rows = &rows_image;
     j->noise_rows = &noise_image;
     j->texels = &texels_image;
+    j->draws = &draws_image;
     j->visible = &visible_image;
     j->flare = &flare_image;
     j->glowed = glow ? &glowed_image : NULL;
     j->output = &output;
     // Inputs uploaded to the GPU: the Source, the style's rows and noise rows, the lens's
-    // texels, the Occlusion input.
-    MsImage *const inputs[] = {&source, &rows_image, &noise_image, &texels_image, j->occluder};
-    MsImage *const between[] = {&visible_image, &flare_image, j->glowed};
+    // texels, the measured draws, the occlusion's result, the Occlusion input (for the
+    // Diffraction Glow).
+    MsImage *const inputs[] = {&source,
+                               &rows_image,
+                               &noise_image,
+                               &texels_image,
+                               &draws_image,
+                               &visible_image,
+                               glow ? j->occluder : NULL};
+    MsImage *const between[] = {&flare_image, j->glowed};
     const int ok = ms_run(run, j, inputs, ARRAY_SIZE(inputs), between, ARRAY_SIZE(between), &output,
                           r->info, r->err, r->err_size);
     free(block);
     return ok;
+}
+
+// The least side of the part of the occluder the occlusion uploads (pixels).
+#define OCCLUSION_PART 32
+
+// The occlusion's result in j->shown (how much of the flare shows, the hotspot's shift), and
+// the Diffraction Glow's centre shifted with the hotspot. Returns 1 on success.
+static int occlude(const MsRender *r, Job *j) {
+    j->shown[0] = j->shown[3] = 1.0f;
+    j->shown[1] = j->shown[2] = 0.0f;
+    // (only the part of the image the disc may cover is uploaded; none: nothing hidden)
+    const int cx = (int)floorf(j->spot[0]), cy = (int)floorf(j->spot[1]);
+    // (at least OCCLUSION_PART pixels across where the image has them: the conversion of
+    // 16-bit floats reads whole vectors)
+    const int half_side = j->square > OCCLUSION_PART / 2 ? j->square : OCCLUSION_PART / 2;
+    const int x0 = cx - half_side > 0 ? cx - half_side : 0;
+    const int y0 = cy - half_side > 0 ? cy - half_side : 0;
+    const int x1 = cx + half_side < r->width ? cx + half_side : r->width - 1;
+    const int y1 = cy + half_side < r->height ? cy + half_side : r->height - 1;
+    if (j->from && x0 <= x1 && y0 <= y1) {
+        const int clip =
+            ms_same_input(&r->inputs[OCCLUSION], &r->inputs[SOURCE]) ? SOURCE : OCCLUSION;
+        const MsInput *in = &r->inputs[clip];
+        const ptrdiff_t at = y0 * in->row + (ptrdiff_t)x0 * 4;
+        const void *first = r->half ? (const void *)((const uint16_t *)in->pixels + at)
+                                    : (const void *)((const float *)in->pixels + at);
+        MsImage part, visible_image;
+        ms_image_rgba(&part, first, in->row, r->half, x1 - x0 + 1, y1 - y0 + 1);
+        ms_image(&visible_image, j->shown, 4, 1, 1, 4);
+        j->occluder = &part;
+        j->visible = &visible_image;
+        j->origin[0] = x0;
+        j->origin[1] = y0;
+        j->origin[2] = r->width;
+        j->origin[3] = r->height;
+        MsImage *const inputs[] = {&part};
+        const int ok = ms_run(run_occlusion, j, inputs, ARRAY_SIZE(inputs), NULL, 0, &visible_image,
+                              NULL, r->err, r->err_size);
+        j->occluder = j->visible = NULL;
+        if (!ok)
+            return 0;
+    }
+    j->glow_at[0] += j->shown[1];
+    j->glow_at[1] += j->shown[2];
+    return 1;
 }
 
 static int render(const MsRender *r) {
@@ -881,7 +985,7 @@ static int render(const MsRender *r) {
     frame_settings(r, &j);
     j.atmosphere = ms_atmosphere(v[ATMOSPHERE_AMP], v[ATMOSPHERE_FREQ], v[ATMOSPHERE_DETAIL],
                                  v[ATMOSPHERE_SEED], v[ATMOSPHERE_SPEED], r->frame_width, r->time);
-    const int glow = glow_settings(v, &j);
+    const int glow = glow_settings(v, r->frame_width, &j);
 
     const size_t text_length = strlen(lens);
     MsJson *nodes = malloc((text_length + 1) * sizeof(MsJson));
@@ -892,10 +996,13 @@ static int render(const MsRender *r) {
     int texel_rows = 0, ok = 0;
     if (!nodes || !rows || !noise_rows) {
         ms_out_of_memory(r);
-    } else if ((j.count = build_rows(r, lens, nodes, (int)text_length + 1, rows, &textures)) < 0) {
+    } else if (!occlude(r, &j)) {
+        // (the reason in r->err)
+    } else if ((j.count = build_rows(r, lens, j.shown + 1, nodes, (int)text_length + 1, rows,
+                                     &textures)) < 0) {
         snprintf(r->err, r->err_size, "the Lens is not a lens (JSON)");
     } else {
-        share_noises(rows, j.count, noise_rows);
+        j.noise_count = share_noises(rows, j.count, noise_rows);
         texels = lens_texels(r, nodes, &textures, &texel_rows);
         if (texels && !sort_rows(rows, j.count, j.sizes))
             ms_out_of_memory(r);

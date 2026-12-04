@@ -2,15 +2,19 @@
 // on MillSaph's own test picture, as PNG.
 //
 //   millsaph_thumbnails <presets folder> <out folder> [effect folder ...] [--size WxH]
+//                       [--time N]
 //
 // For each effect folder (presets/<folder>, MsEffect.presets; all of them by default): copies
 // each preset file into <out folder>/<folder>/ and renders <name>.png beside it. The preset
 // applied as the plugin applies it (common/preset.c): every parameter at its default, then
-// the preset's. Lens flares on black; the other effects on the test picture.
+// the preset's. Lens flares on black; the other effects on the test picture. --time N: each
+// preset rendered N more times, the best time printed (ms; as a host renders: the GPU if any).
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -29,7 +33,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-int W = 384, H = 216;
+int W = 384, H = 216, repeats = 0;
 
 // MsHost on a values table: values as the hosts hold them (WIDTH: fractions; POINT: pixels).
 struct Table {
@@ -134,8 +138,16 @@ std::string read_file(const fs::path &path) {
 
 // Renders `text` (a preset) with `e` into an 8-bit RGB PNG at `out`.
 bool render(const MsEffect *e, const std::string &text, const std::vector<float> &source,
-            const fs::path &out, std::string &err) {
+            const fs::path &out, std::string &err, bool flare) {
     Table t{e, std::vector<double>(e->param_count, 0.0), std::vector<std::string>(e->param_count)};
+    // (a new instance's values, as a host has them: a preset keeps some, MsParam.kept)
+    for (int i = 0; i < e->param_count; ++i) {
+        const MsParam *p = &e->params[i];
+        const double unit = p->type == MS_PARAM_POINT ? W : p->type == MS_PARAM_POINT_Y ? H : 1;
+        t.values[i] = p->def * unit;
+        if (p->type == MS_PARAM_STRING && p->def_text)
+            t.texts[i] = p->def_text;
+    }
     MsHost host = {get_text, set_text, get_value, set_value, &t, frame_size};
     char message[512] = "";
     if (!ms_apply_preset(e, &host, text.c_str(), text.size(), message, sizeof message)) {
@@ -149,6 +161,12 @@ bool render(const MsEffect *e, const std::string &text, const std::vector<float>
         values[i] = t.values[i] * (p->type == MS_PARAM_WIDTH ? W : p->type == MS_PARAM_HEIGHT ? H : 1);
         if (p->type == MS_PARAM_STRING)
             texts[i] = t.texts[i].c_str();
+        // (lens flares framed as the reference's preset pictures: the hotspot at 0.274 of the
+        // width, 0.709 of the height from the bottom)
+        if (flare && !std::strcmp(p->name, "hotspot"))
+            values[i] = 0.27375 * W;
+        else if (flare && !std::strcmp(p->name, "hotspot_y"))
+            values[i] = 0.7089 * H;
     }
     int connected[MS_MAX_CLIPS] = {0};
     MsInput inputs[MS_MAX_CLIPS] = {};
@@ -178,12 +196,31 @@ bool render(const MsEffect *e, const std::string &text, const std::vector<float>
         err = message;
         return false;
     }
+    double best = -1;
+    for (int k = 0; k < repeats; ++k) {
+        const auto start = std::chrono::steady_clock::now();
+        if (!e->render(&r)) {
+            err = message;
+            return false;
+        }
+        const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+                .count();
+        best = best < 0 || ms < best ? ms : best;
+    }
+    if (repeats)
+        std::printf("%8.1f ms  %s\n", best, out.stem().string().c_str());
     std::vector<unsigned char> rgb((size_t)W * H * 3);
     for (int y = 0; y < H; ++y)
         for (int x = 0; x < W; ++x) {
             const float *p = &output[((size_t)(H - 1 - y) * W + x) * 4];
             for (int c = 0; c < 3; ++c) {
-                const float v = p[c] > 0 ? std::pow(std::fmin(p[c], 1.0f), 1.0f / 2.2f) : 0.0f;
+                // (lens flares as the reference's preset pictures show them, nearly linear:
+                // min(1.1 x, 1)^(1 / 1.2), fitted on 40 of its pictures against its HD renders;
+                // darker, more contrasted and saturated than gamma 2.2)
+                const float v = p[c] <= 0 ? 0.0f
+                                : flare   ? std::pow(std::fmin(1.1f * p[c], 1.0f), 1.0f / 1.2f)
+                                          : std::pow(std::fmin(p[c], 1.0f), 1.0f / 2.2f);
                 rgb[((size_t)y * W + x) * 3 + c] = (unsigned char)(v * 255.0f + 0.5f);
             }
         }
@@ -197,12 +234,14 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--size") && i + 1 < argc)
             std::sscanf(argv[++i], "%dx%d", &W, &H);
+        else if (!std::strcmp(argv[i], "--time") && i + 1 < argc)
+            repeats = std::atoi(argv[++i]);
         else
             args.push_back(argv[i]);
     }
     if (args.size() < 2) {
         std::fprintf(stderr, "usage: millsaph_thumbnails <presets folder> <out folder> "
-                             "[effect folder ...] [--size WxH]\n");
+                             "[effect folder ...] [--size WxH] [--time N]\n");
         return 2;
     }
     only.assign(args.begin() + 2, args.end());
@@ -231,7 +270,7 @@ int main(int argc, char **argv) {
             std::string err;
             fs::path png = out / entry.path().filename();
             png.replace_extension(".png");
-            if (render(e, text, flare ? black : photo, png, err))
+            if (render(e, text, flare ? black : photo, png, err, flare))
                 ++done;
             else {
                 ++failed;

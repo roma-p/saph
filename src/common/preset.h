@@ -4,7 +4,8 @@
 // values as the host's parameters hold them: WIDTH and HEIGHT as fractions of the frame,
 // CHOICE as indices, BOOL 0 or 1, RGB as [r, g, b], POINT as [x, y] fractions of the frame
 // (y from the bottom), STRING as text. Each has a thumbnail beside it (<file>.png).
-// Applying one sets every parameter to its default, then the preset's.
+// Applying one sets every parameter to its default (but those it keeps: MsParam.kept), then
+// the preset's.
 
 #pragma once
 

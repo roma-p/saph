@@ -3,6 +3,7 @@
 #include "common/preset.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -108,6 +109,24 @@ static const MsParam *param_named(const MsEffect *e, const char *name, int lengt
     return NULL;
 }
 
+// A value or a text set in the host only when it differs from the host's (each change costs a
+// host a re-render and an undo step: some hosts freeze on a preset's many changes).
+static int set_value(MsHost *host, const char *name, double v) {
+    if (host->get_value) {
+        const double now = host->get_value(host, name);
+        if (fabs(now - v) <= 1e-12 * fmax(fabs(v), 1.0))
+            return 1;
+    }
+    return host->set_value(host, name, v);
+}
+
+static int set_text(MsHost *host, const char *name, const char *text) {
+    const char *now = host->get_text ? host->get_text(host, name) : NULL;
+    if (now && strcmp(now, text) == 0)
+        return 1;
+    return host->set_text(host, name, text);
+}
+
 // Sets `p` (with its RGB parts or its POINT's y) to `v` (count values; POINT: fractions of
 // the frame). Returns 1 when done.
 static int set_param(MsHost *host, const MsParam *p, const double *v, int count) {
@@ -117,29 +136,29 @@ static int set_param(MsHost *host, const MsParam *p, const double *v, int count)
         if (count < 3)
             return 0;
         snprintf(part, sizeof part, "%s_green", p->name);
-        host->set_value(host, p->name, v[0]);
-        host->set_value(host, part, v[1]);
+        set_value(host, p->name, v[0]);
+        set_value(host, part, v[1]);
         snprintf(part, sizeof part, "%s_blue", p->name);
-        return host->set_value(host, part, v[2]);
+        return set_value(host, part, v[2]);
     case MS_PARAM_POINT: {
         double frame[2];
         if (count < 2 || !host->frame_size || !host->frame_size(host, frame))
             return 0;
         snprintf(part, sizeof part, "%s_y", p->name);
-        host->set_value(host, p->name, v[0] * frame[0]);
-        return host->set_value(host, part, v[1] * frame[1]);
+        set_value(host, p->name, v[0] * frame[0]);
+        return set_value(host, part, v[1] * frame[1]);
     }
     case MS_PARAM_CHOICE: {
         const int last = p->entry_count > 0 ? p->entry_count - 1 : 0;
         const double i = v[0] < 0 ? 0 : v[0] > last ? last : v[0];
-        return count >= 1 && host->set_value(host, p->name, i);
+        return count >= 1 && set_value(host, p->name, i);
     }
     case MS_PARAM_DOUBLE:
     case MS_PARAM_WIDTH:
     case MS_PARAM_HEIGHT:
     case MS_PARAM_ANGLE:
     case MS_PARAM_BOOL:
-        return count >= 1 && host->set_value(host, p->name, v[0]);
+        return count >= 1 && set_value(host, p->name, v[0]);
     default:
         return 0;
     }
@@ -159,11 +178,20 @@ int ms_apply_preset(const MsEffect *e, MsHost *host, const char *text, size_t le
         free(buffer);
         return 0;
     }
-    // every parameter at its default
+    // one change for the host (one undo step, one render)
+    if (host->edit_begin)
+        host->edit_begin(host, "Load Preset");
+    // every parameter at its default, but those a preset keeps (MsParam.kept: the framing) and
+    // those it sets (set once, to its value)
     for (int i = 0; i < e->param_count; ++i) {
         const MsParam *p = &e->params[i];
-        if (p->type == MS_PARAM_STRING) {
-            host->set_text(host, p->name, p->def_text ? p->def_text : "");
+        int in_preset = 0;
+        for (int k = nodes[values].first; k >= 0 && !in_preset; k = nodes[k].next)
+            in_preset = param_named(e, nodes[k].key, nodes[k].key_length) == p;
+        if (p->kept || in_preset) {
+            continue;
+        } else if (p->type == MS_PARAM_STRING) {
+            set_text(host, p->name, p->def_text ? p->def_text : "");
         } else if (p->type == MS_PARAM_RGB && i + 2 < e->param_count) {
             const double v[3] = {p[0].def, p[1].def, p[2].def};
             set_param(host, p, v, 3);
@@ -185,7 +213,7 @@ int ms_apply_preset(const MsEffect *e, MsHost *host, const char *text, size_t le
             ++skipped;
         } else if (n->type == MS_JSON_STRING && p->type == MS_PARAM_STRING) {
             unescape(n->text, n->length, buffer);
-            host->set_text(host, p->name, buffer);
+            set_text(host, p->name, buffer);
         } else if (n->type == MS_JSON_NUMBER || n->type == MS_JSON_BOOL) {
             v[0] = n->number;
             set_param(host, p, v, 1);
@@ -195,6 +223,8 @@ int ms_apply_preset(const MsEffect *e, MsHost *host, const char *text, size_t le
             set_param(host, p, v, count);
         }
     }
+    if (host->edit_end)
+        host->edit_end(host);
     if (skipped)
         ms_log("%s preset: %d settings this version does not have", e->label, skipped);
     free(nodes);

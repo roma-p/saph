@@ -39,7 +39,10 @@
 #include "preview.h"
 #include "app.h"
 #include "window.h"
-#include "lensflare_presets.h" // (generated from presets/lensflare)
+
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#include "stb_image.h"
 
 namespace editor {
 
@@ -98,8 +101,7 @@ GLuint upload(GLuint texture, const std::vector<uint8_t> &px, int w, int h) {
     return texture;
 }
 
-// The thumbnail of one element: alone, at the frame's center, its size and brightness
-// brought to the thumbnail's.
+// One element alone, as a lens text (its thumbnail's).
 std::string element_thumb_text(App &app, const Json &e) {
     Json c = e;
     c["disabled"] = false;
@@ -111,47 +113,66 @@ std::string element_thumb_text(App &app, const Json &e) {
     return doc.dump();
 }
 
-// A thumbnail's texture (0 until rendered; a few rendered per frame).
-GLuint thumb(App &app, const std::string &text, int w, int h, double scale_widths, double brightness,
-             bool spread = false) {
-    char key_tail[64];
-    std::snprintf(key_tail, sizeof key_tail, "|%dx%d|%.4g|%.4g|%d", w, h, scale_widths, brightness, (int)spread);
-    const std::string key = text + key_tail;
+// A thumbnail's texture, the lens `text` rendered with the framing `s` (0 until rendered; a few
+// rendered per frame, none while the preview is being changed). With a `slot` (an element's
+// thumbnail), the slot's last picture stays until the new one is drawn: no blank thumbnails
+// while a setting or the hotspot is dragged.
+GLuint thumb(App &app, const std::string &text, int w, int h, const PreviewSettings &s,
+             const std::string &slot) {
+    char key_tail[160];
+    std::snprintf(key_tail, sizeof key_tail, "|%dx%d|%.4g|%.4g|%.4g,%.4g|%.4g,%.4g", w, h,
+                  s.scale_widths, s.brightness, s.hotspot[0], s.hotspot[1], s.pivot[0], s.pivot[1]);
+    const std::string stamp = text + key_tail;
+    const std::string key =
+        slot.empty() ? stamp : slot + "|" + std::to_string(w) + "x" + std::to_string(h);
+    auto it = app.thumbs.find(key);
+    if (it != app.thumbs.end()) {
+        it->second.used = true;
+        if (it->second.stamp == stamp)
+            return it->second.texture;
+    }
+    if (app.thumbs_budget <= 0) {
+        app.busy = true; // (more frames until they are all there)
+        return it != app.thumbs.end() ? it->second.texture : 0;
+    }
+    --app.thumbs_budget;
+    std::vector<uint8_t> px;
+    std::string err;
+    Thumb &t = app.thumbs[key];
+    if (app.preview.render(text, s, w, h, px, err))
+        t.texture = upload(t.texture, px, w, h);
+    t.w = w, t.h = h, t.used = true, t.stamp = stamp;
+    return t.texture;
+}
+GLuint thumb(App &app, const std::string &text, int w, int h, const PreviewSettings &s) {
+    return thumb(app, text, w, h, s, std::string());
+}
+
+// A preset's pre-rendered picture (the preset window's thumbnail), 0 when there is none.
+GLuint picture(App &app, const std::string &path) {
+    const std::string key = "picture|" + path;
     auto it = app.thumbs.find(key);
     if (it != app.thumbs.end()) {
         it->second.used = true;
         return it->second.texture;
     }
-    if (app.thumbs_budget <= 0) {
-        app.busy = true; // (more frames until they are all there)
-        return 0;
-    }
-    --app.thumbs_budget;
-    PreviewSettings s;
-    // one element: at the frame's center; several (groups, Multi Spot): along an axis
-    s.hotspot[0] = spread ? 0.78 : 0.5, s.pivot[0] = spread ? 0.4 : 0.5;
-    s.hotspot[1] = spread ? 0.62 : 0.5, s.pivot[1] = spread ? 0.45 : 0.5;
-    s.scale_widths = scale_widths;
-    s.brightness = brightness;
-    std::vector<uint8_t> px;
-    std::string err;
     Thumb t;
-    if (app.preview.render(text, s, w, h, px, err))
-        t.texture = upload(0, px, w, h);
-    t.w = w, t.h = h, t.used = true;
+    int n = 0;
+    if (unsigned char *px = path.empty() ? nullptr : stbi_load(path.c_str(), &t.w, &t.h, &n, 4)) {
+        t.texture = upload(0, std::vector<uint8_t>(px, px + (size_t)t.w * t.h * 4), t.w, t.h);
+        stbi_image_free(px);
+    }
+    t.used = true;
     app.thumbs[key] = t;
     return t.texture;
 }
 
+// The thumbnail of one element: alone, framed as the preview (the node's hotspot, pivot and
+// Scale Widths), as the reference's editor shows it.
 GLuint element_thumb(App &app, const Json &e, int w, int h) {
-    const Json *size = lens::value(e, "size"), *bright = lens::value(e, "brightness");
-    const double sz = size && size->is_number() ? std::fabs(size->get<double>()) : 1.0;
-    const double br = bright && bright->is_number() ? std::fabs(bright->get<double>()) : 1.0;
-    // a group: its elements where they are around the pivot (unscaled)
-    if (lens::is_group(e) || lens::is_generator(e))
-        return thumb(app, element_thumb_text(app, e), w, h, 0.25, 1.0, true);
-    return thumb(app, element_thumb_text(app, e), w, h, std::clamp(0.07 / std::fmax(sz, 0.02), 0.02, 4.0),
-                 std::clamp(0.3 / std::fmax(br, 0.01), 0.1, 20.0));
+    char slot[40]; // (the element's place in the lens)
+    std::snprintf(slot, sizeof slot, "element|%p", (const void *)&e);
+    return thumb(app, element_thumb_text(app, e), w, h, app.settings, slot);
 }
 
 void drop_unused_thumbs(App &app) {
@@ -446,10 +467,9 @@ void preview_panel(App &app) {
 
 // ------------------------------------------------------------------ the presets
 
-// The dock's presets: the compiled ones, then the bundle's files not among them, by name.
+// The dock's presets: the bundle's Lens Flare presets but Default, in the reference's order (by
+// name, whatever the case, as its editor lists them).
 void load_presets(App &app) {
-    for (int i = 0; i < MS_LENSFLARE_PRESETS; ++i)
-        app.presets.push_back({ms_lensflare_preset_menu[i + 1], ms_lensflare_preset_texts[i]});
     char dir[2048];
     if (ms_presets_dir("lensflare", dir, sizeof dir)) {
         std::vector<LensPreset> found;
@@ -463,12 +483,21 @@ void load_presets(App &app) {
                 !j["params"]["lens_"].is_string())
                 continue;
             const std::string name = j.value("name", f.path().stem().string());
+            if (name == "Default") // (not in the reference's editor's list: the window's only)
+                continue;
             if (std::none_of(app.presets.begin(), app.presets.end(),
                              [&](const LensPreset &p) { return p.name == name; }))
-                found.push_back({name, j["params"]["lens_"].get<std::string>()});
+                found.push_back({name, j["params"]["lens_"].get<std::string>(),
+                                 std::filesystem::path(f.path()).replace_extension(".png").string()});
         }
-        std::sort(found.begin(), found.end(), [](const LensPreset &a, const LensPreset &b) {
-            return a.name < b.name;
+        const auto lower = [](std::string s) {
+            for (char &c : s)
+                c = (char)std::tolower((unsigned char)c);
+            return s;
+        };
+        std::sort(found.begin(), found.end(), [&](const LensPreset &a, const LensPreset &b) {
+            const bool da = a.name == "Default", db = b.name == "Default";
+            return da != db ? da : lower(a.name) < lower(b.name);
         });
         app.presets.insert(app.presets.end(), found.begin(), found.end());
     }
@@ -497,6 +526,7 @@ void presets_panel(App &app) {
     std::transform(needle.begin(), needle.end(), needle.begin(), ::tolower);
     for (int i = 0; i < (int)app.presets.size(); ++i) {
         const std::string &name = app.presets[i].name, &text = app.presets[i].text;
+        const std::string &picture_of = app.presets[i].picture;
         std::string low = name;
         std::transform(low.begin(), low.end(), low.begin(), ::tolower);
         if (!needle.empty() && low.find(needle) == std::string::npos)
@@ -514,8 +544,14 @@ void presets_panel(App &app) {
             app.hint = "Click to load the preset, replacing all the current elements.";
         ImDrawList *d = ImGui::GetWindowDrawList();
         d->AddRectFilled(p, ImVec2(p.x + tw, p.y + th), IM_COL32(0, 0, 0, 255), 4);
+        // its pre-rendered picture, else rendered framed as those (the hotspot at 0.274 of the
+        // width, 0.709 of the height from the bottom, the pivot at the centre)
         PreviewSettings s;
-        if (GLuint t = thumb(app, text, 256, 144, s.scale_widths, 1.0))
+        s.hotspot[0] = 0.27375, s.hotspot[1] = 0.7089;
+        GLuint t = picture(app, picture_of);
+        if (!t)
+            t = thumb(app, text, 256, 144, s);
+        if (t)
             d->AddImageRounded((ImTextureID)(intptr_t)t, p, ImVec2(p.x + tw, p.y + th), ImVec2(0, 0),
                                ImVec2(1, 1), IM_COL32_WHITE, 4);
         if (hot)
@@ -686,8 +722,13 @@ void palette(App &app) {
         const double sz = lens::value(e, "size") ? lens::value(e, "size")->get<double>() : 1.0;
         const double br = lens::value(e, "brightness") ? lens::value(e, "brightness")->get<double>() : 1.0;
         const bool multi = lens::is_generator(e);
-        if (GLuint t = thumb(app, text, 96, 96, multi ? 0.3 : std::clamp(0.08 / sz, 0.02, 4.0),
-                             std::clamp(0.3 / br, 0.1, 20.0), multi))
+        // (one element: at the frame's centre; several (Multi Spot): along an axis)
+        PreviewSettings s;
+        s.hotspot[0] = multi ? 0.78 : 0.5, s.pivot[0] = multi ? 0.4 : 0.5;
+        s.hotspot[1] = multi ? 0.62 : 0.5, s.pivot[1] = multi ? 0.45 : 0.5;
+        s.scale_widths = multi ? 0.3 : std::clamp(0.08 / sz, 0.02, 4.0);
+        s.brightness = std::clamp(0.3 / br, 0.1, 20.0);
+        if (GLuint t = thumb(app, text, 96, 96, s))
             d->AddImageRounded((ImTextureID)(intptr_t)t, p, ImVec2(p.x + size, p.y + size), ImVec2(0, 0),
                                ImVec2(1, 1), IM_COL32_WHITE, 4);
         d->AddRect(p, ImVec2(p.x + size, p.y + size), hot ? IM_COL32(80, 150, 255, 255) : IM_COL32(70, 70, 70, 255), 4);
@@ -899,9 +940,16 @@ int main(int argc, char **argv) {
             shot = argv[i + 1];
         else if (!std::strcmp(argv[i], "--select"))
             select = std::atoi(argv[i + 1]);
+        else if (!std::strcmp(argv[i], "--hotspot")) // the node's framing (fractions, y up)
+            std::sscanf(argv[i + 1], "%lf,%lf", &app.settings.hotspot[0], &app.settings.hotspot[1]);
+        else if (!std::strcmp(argv[i], "--pivot"))
+            std::sscanf(argv[i + 1], "%lf,%lf", &app.settings.pivot[0], &app.settings.pivot[1]);
+        else if (!std::strcmp(argv[i], "--widths"))
+            app.settings.scale_widths = std::atof(argv[i + 1]);
     }
     std::string err;
-    const std::string text = in_path.empty() ? std::string(ms_lensflare_preset_texts[0]) : window::read_file(in_path);
+    const std::string text =
+        in_path.empty() ? std::string("{\"elements\": []}") : window::read_file(in_path);
     if (!lens::parse(text, app.lens, err)) {
         std::fprintf(stderr, "millsaph_lens_editor: %s\n", err.c_str());
         lens::parse("{\"elements\": []}", app.lens, err);
@@ -918,7 +966,10 @@ int main(int argc, char **argv) {
     };
     loop.frame = [&] {
         app.busy = false;
-        app.thumbs_budget = shot ? 1000 : 3;
+        // (no thumbnail while the preview changes: it alone, as fast as it renders)
+        const bool changing = app.dirty || ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
+                              ImGui::IsMouseDown(ImGuiMouseButton_Right);
+        app.thumbs_budget = shot ? 1000 : changing ? 0 : 3;
         frame(app);
     };
     loop.after_render = [&] { drop_unused_thumbs(app); };

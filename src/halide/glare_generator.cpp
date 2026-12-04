@@ -59,7 +59,7 @@ class GlareKernel : public Generator<GlareKernel> {
         };
         // The noises around the noisy polar flares (glare_elements.h), each its own slot.
         ms_glare::PolarNoises pn;
-        ms_glare::polar_noises(pn, field, [](Expr el) { return el; });
+        ms_glare::polar_noises(pn, field, [](Expr el) { return el; }, false);
         Func element("element");
         element(x, y, c, e) = ms_glare::element_value(field, dx, dy, c, e, &pn.angular);
         // The sum of the elements, each where it reaches.
