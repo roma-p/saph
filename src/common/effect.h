@@ -61,6 +61,10 @@ struct MsHost {
     // Optional (NULL: unknown): the project's frame in pixels (POINT values are in pixels of
     // it, presets hold fractions); returns 0 when the host cannot say.
     int (*frame_size)(MsHost *host, double size[2]);
+    // Optional (NULL: none): several changes made one (one undo step, one render), e.g. a
+    // preset applied: edit_begin(host, label) ... edit_end(host).
+    void (*edit_begin)(MsHost *host, const char *label);
+    void (*edit_end)(MsHost *host);
 };
 
 // One parameter. Unset fields are 0, so tables use designated initializers.

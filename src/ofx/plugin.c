@@ -431,6 +431,21 @@ static int host_frame_size(MsHost *host, double size[2]) {
            ms_prop->propGetDouble(props, kOfxImageEffectPropProjectSize, 1, &size[1]) == kOfxStatOK;
 }
 
+// Several changes made one (MsHost.edit_begin / edit_end): one undo step, one render.
+static void host_edit_begin(MsHost *host, const char *label) {
+    OfxParamSetHandle params;
+    if (ms_param->paramEditBegin &&
+        ms_effect->getParamSet((OfxImageEffectHandle)host->data, &params) == kOfxStatOK)
+        ms_param->paramEditBegin(params, label);
+}
+
+static void host_edit_end(MsHost *host) {
+    OfxParamSetHandle params;
+    if (ms_param->paramEditEnd &&
+        ms_effect->getParamSet((OfxImageEffectHandle)host->data, &params) == kOfxStatOK)
+        ms_param->paramEditEnd(params);
+}
+
 // A parameter changed: a button pressed runs its press (errors shown by the host).
 static OfxStatus instance_changed(const MsEffect *e, OfxImageEffectHandle effect,
                                   OfxPropertySetHandle in_args) {
@@ -439,8 +454,14 @@ static OfxStatus instance_changed(const MsEffect *e, OfxImageEffectHandle effect
         strcmp(type, kOfxTypeParameter) != 0 ||
         ms_prop->propGetString(in_args, kOfxPropName, 0, &name) != kOfxStatOK)
         return kOfxStatReplyDefault;
-    MsHost host = {host_get_text,  host_set_text, host_get_value,
-                   host_set_value, effect,        host_frame_size};
+    MsHost host = {.get_text = host_get_text,
+                   .set_text = host_set_text,
+                   .get_value = host_get_value,
+                   .set_value = host_set_value,
+                   .data = effect,
+                   .frame_size = host_frame_size,
+                   .edit_begin = host_edit_begin,
+                   .edit_end = host_edit_end};
     char err[512] = "";
     if (e->presets && strcmp(name, MS_LOAD_PRESET) == 0) {
         if (!ms_load_preset(e, &host, err, sizeof err) && ms_message)
