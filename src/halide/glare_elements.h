@@ -4,6 +4,7 @@
 #pragma once
 
 #include <functional>
+#include <vector>
 
 #include "Halide.h"
 #include "glare_layout.h"
@@ -96,8 +97,9 @@ inline Expr noise_draw(const Func &table, const Func &index, Expr which, Expr k,
 
 // lens: Lens Flare's, reading the reference's measured draws from `words`
 // (lensflare_noise_layout.h's 32-bit words, an input of the kernel).
+// (`slots`: how many noise slots there are, GLARE_MAX_ELEMENTS when undefined)
 inline void polar_noises(PolarNoises &p, const Field &nf, std::function<Expr(Expr)> slot_of,
-                         bool lens, Func words = Func()) {
+                         bool lens, Func words = Func(), Expr slots = Expr()) {
     const int ANGLES = NOISE_ANGLES, TAPS = NOISE_TAPS;
     Var i = p.i, e = p.e, which = p.which;
     auto field_of = [&](int rn, int nb) { return select(which == 0, nf(rn, e), nf(nb, e)); };
@@ -215,9 +217,10 @@ inline void polar_noises(PolarNoises &p, const Field &nf, std::function<Expr(Exp
     p.noises(i, e, which) = select(which == 0, p.raw(i, e, 0), averaged);
     Func noises = p.noises;
     // (Lens Flare: in each of the sector's repeats, GLARE_NOISE_REPEATS)
-    p.angular = [noises, slot_of, lens, nf, ANGLES](int k, Expr u, Expr th, Expr el) {
+    Expr last_slot = slots.defined() ? slots - 1 : Expr(GLARE_MAX_ELEMENTS - 1);
+    p.angular = [noises, slot_of, lens, nf, ANGLES, last_slot](int k, Expr u, Expr th, Expr el) {
         Func n = noises;
-        Expr row = clamp(slot_of(el), 0, GLARE_MAX_ELEMENTS - 1);
+        Expr row = clamp(slot_of(el), 0, last_slot);
         Expr ur = u * max(nf(GLARE_NOISE_REPEATS, row), 1.0f);
         Expr t =
             lens ? (ur - floor(ur)) * ANGLES - 0.5f : (th + PI) * (ANGLES / (2.0f * PI)) - 0.5f;
@@ -601,6 +604,50 @@ inline Expr element_value(const Field &field, Expr dx, Expr dy, Expr c, Expr e,
     if (image.defined())
         value = select(kind == GLARE_IMAGE, image, value * image);
     return value * gain;
+}
+
+// element_value's three channels at once (Lens Flare): what does not depend on the channel
+// (the frame, the radius, the sectors, the noises, the rays) once, the channels' parts (the
+// profile, the image (image(c), or none), the gain) each, with the same operations.
+inline std::vector<Expr> element_values(const Field &field, Expr dx, Expr dy, Expr e,
+                                        const Angular *noise, const std::function<Expr(int)> &image,
+                                        const Profile *profile, const Streaks *streaks = nullptr) {
+    auto f = [&](int i) { return field(i, e); };
+    Expr kind = f(GLARE_KIND);
+    const ElementFrame m = element_frame(field, dx, dy, e);
+    Expr falloff = falloff_value(field, m, e);
+    Expr r = stops_radius(field, m, e, noise);
+    Expr u, v;
+    Expr window = sector_window(field, m, e, u, v);
+    Expr waves = sector_waves(field, e, u, v);
+    Expr nb, nv, mode, both;
+    if (noise) {
+        Expr turn = m.th - PI;
+        Expr whole_u = (turn - 2.0f * PI * floor(turn / (2.0f * PI))) / (2.0f * PI);
+        Expr nb_u = select(f(GLARE_NB_TURN) != 0.0f, whole_u, sector_u(field, m, e));
+        nb = f(GLARE_NB), nv = (*noise)(1, nb_u, m.th, e);
+        mode = f(GLARE_WAVE_NOISE);
+        both = nb != 0.0f && f(GLARE_WAVE) != 0.0f;
+    }
+    Expr ray = rays_value(field, m, dx, dy, e, streaks);
+    const int gains[3] = {GLARE_GAIN_R, GLARE_GAIN_G, GLARE_GAIN_B};
+    std::vector<Expr> values;
+    for (int c = 0; c < 3; ++c) {
+        Expr col = profile ? (*profile)(r, c, e) : stops_profile(field, r, c, e);
+        Expr shape = col * select(f(GLARE_SECTOR) != 0.0f, window, 1.0f) * f(GLARE_BOOST);
+        Expr gradient = shape * waves;
+        if (noise)
+            gradient = select(f(GLARE_WAVE_BLUR) != 0.0f, shape * nv, nb == 0.0f, gradient,
+                              both && mode == 1.0f, shape * (waves + nb * nv), both && mode == 2.0f,
+                              gradient * (1.0f + nb * (nv - 0.5f)), gradient * nb * nv);
+        Expr value = select(kind == GLARE_FALLOFF, falloff, kind == GLARE_RAYS, ray, gradient);
+        if (image) {
+            Expr im = image(c);
+            value = select(kind == GLARE_IMAGE, im, value * im);
+        }
+        values.push_back(value * f(gains[c]));
+    }
+    return values;
 }
 
 // The radius past which element e's stops_profile is 0 (Blur Gradient: nearly): its last

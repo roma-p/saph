@@ -170,8 +170,9 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
                                octaves, persistence, 12, "octave");
         atmosphere(x, y) = max(1.0f + amp * n, 0.0f);
         ms_glare::Field field = [&](Expr i, Expr el) {
-            return rows(clamp(i, 0, GLARE_FIELDS - 1), clamp(el, 0, GLARE_MAX_ROWS - 1));
+            return rows(clamp(i, 0, GLARE_FIELDS - 1), clamp(el, 0, rows.dim(1).extent() - 1));
         };
+        Expr noise_slots = noise_rows.dim(1).extent(); // (at least 1)
         auto noise_field = [&](Expr i, Expr slot) {
             return noise_rows(clamp(i, 0, GLARE_FIELDS - 1),
                               clamp(slot, 0, noise_rows.dim(1).extent() - 1));
@@ -206,18 +207,26 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
         Expr shadow_row = cast<int>(field(GLARE_SHADOW_ROW, e)) - 1;
         Expr sx = cast<float>(x) + 0.5f - field(GLARE_POS_X, shadow_row);
         Expr sy = cast<float>(y) + 0.5f - field(GLARE_POS_Y, shadow_row);
-        Expr shadow = clamp(
-            ms_glare::element_value(field, sx, sy, c, shadow_row, nullptr, Expr(), &lookup), 0.0f,
-            1.0f);
-        shadow = select(field(GLARE_SHADOW_INVERT, e) != 0.0f, 1.0f - shadow, shadow);
-        Expr mask = 1.0f - field(GLARE_SHADOW_OPACITY, e) * (1.0f - shadow);
+        // (the three channels at once: what they share computed once, ms_glare::element_values)
+        const std::vector<Expr> shadows =
+            ms_glare::element_values(field, sx, sy, shadow_row, nullptr, nullptr, &lookup);
+        std::vector<Expr> mask;
+        for (const Expr &value : shadows) {
+            Expr shadow = clamp(value, 0.0f, 1.0f);
+            shadow = select(field(GLARE_SHADOW_INVERT, e) != 0.0f, 1.0f - shadow, shadow);
+            mask.push_back(1.0f - field(GLARE_SHADOW_OPACITY, e) * (1.0f - shadow));
+        }
         Func element("element"), shadowed("shadowed");
         Expr atmo = select(field(GLARE_ATMOSPHERE, e) != 0.0f, atmosphere(x, y), 1.0f);
         Func noisy("noisy");
-        element(x, y, c, e) =
-            ms_glare::element_value(field, dx, dy, c, e, nullptr, Expr(), &lookup) * atmo *
-            brighter;
-        shadowed(x, y, c, e) = element(x, y, c, e) * mask;
+        {
+            const std::vector<Expr> values =
+                ms_glare::element_values(field, dx, dy, e, nullptr, nullptr, &lookup);
+            element(x, y, e) = Tuple(values[0] * atmo * brighter, values[1] * atmo * brighter,
+                                     values[2] * atmo * brighter);
+        }
+        shadowed(x, y, e) = Tuple(element(x, y, e)[0] * mask[0], element(x, y, e)[1] * mask[1],
+                                  element(x, y, e)[2] * mask[2]);
         // The noises around each noisy element (glare_elements.h), one slot per noise row.
         ms_glare::PolarNoises pn;
         Func words("noise_words");
@@ -227,7 +236,7 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
         }
         ms_glare::polar_noises(pn, noise_field, [&](Expr el) {
             return cast<int>(field(GLARE_NOISE_SLOT, el));
-        }, true, words);
+        }, true, words, noise_slots);
         const int ANGLES = ms_glare::NOISE_ANGLES;
         Var i = pn.i, which = pn.which;
         Func thresholded = pn.thresholded, noises = pn.noises;
@@ -255,7 +264,7 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
                 max(1.0f + noise_field(GLARE_STREAK_AMP, e) * (STREAK_MEAN + STREAK_K * n), 0.0f);
         }
         ms_glare::Streaks streaks = [&](Expr t, Expr el) {
-            Expr slot = clamp(cast<int>(field(GLARE_NOISE_SLOT, el)), 0, GLARE_MAX_ELEMENTS - 1);
+            Expr slot = clamp(cast<int>(field(GLARE_NOISE_SLOT, el)), 0, noise_slots - 1);
             Expr u = clamp((t + STREAK_REACH) * ((STREAK_SAMPLES - 1) / (2.0f * STREAK_REACH)),
                            0.0f, float(STREAK_SAMPLES - 1));
             Expr i0 = clamp(cast<int>(floor(u)), 0, STREAK_SAMPLES - 2), w = u - cast<float>(i0);
@@ -289,18 +298,20 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
         Expr tv = field(GLARE_TEX_M10, e) * tx + field(GLARE_TEX_M11, e) * ty + 0.5f * th;
         Expr u0 = floor(tu), v0 = floor(tv), fu = tu - u0, fv = tv - v0;
         Expr iw = cast<int>(tw), ih = cast<int>(th), start = cast<int>(field(GLARE_TEX_START, e));
-        auto texel = [&](Expr du, Expr dv) {
+        auto texel = [&](Expr du, Expr dv, int ch) {
             Expr i = cast<int>(u0) + du, j = cast<int>(v0) + dv;
             Expr on = i >= 0 && i < iw && j >= 0 && j < ih;
             Expr at = start + (clamp(j, 0, max(ih - 1, 0)) * iw + clamp(i, 0, max(iw - 1, 0))) * 3 +
-                      clamp(c, 0, 2);
+                      ch;
             Expr value = lit_texels(clamp(at % GLARE_TEXEL_ROW, 0, GLARE_TEXEL_ROW - 1),
                                     clamp(at / GLARE_TEXEL_ROW, 0, texels.dim(1).extent() - 1));
             return select(on, value, 0.0f);
         };
-        Expr sampled = (texel(0, 0) * (1.0f - fu) + texel(1, 0) * fu) * (1.0f - fv) +
-                       (texel(0, 1) * (1.0f - fu) + texel(1, 1) * fu) * fv;
-        Expr image = select(field(GLARE_TEX, e) != 0.0f, sampled, 1.0f);
+        auto image = [&](int ch) {
+            Expr sampled = (texel(0, 0, ch) * (1.0f - fu) + texel(1, 0, ch) * fu) * (1.0f - fv) +
+                           (texel(0, 1, ch) * (1.0f - fu) + texel(1, 1, ch) * fu) * fv;
+            return select(field(GLARE_TEX, e) != 0.0f, sampled, 1.0f);
+        };
         // noise_amp's texture (glare_style.c): MillSaph's fbm
         auto octaves = [&](Expr u, Expr v, Expr w, Expr persistence, int count) {
             Expr total = 0.0f, amplitude = 1.0f;
@@ -319,10 +330,16 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
         Expr texture_noise =
             1.0f + sum(max(1.0f + field(GLARE_TN_AMP, e) * tn, 0.0f) - 1.0f + 0.0f * tn_on);
         Func special("special");
-        special(x, y, c, e) =
-            ms_glare::element_value(field, dx, dy, c, e, &angular, image, &lookup, &streaks) *
-            atmo * brighter * texture_noise;
-        noisy(x, y, c, e) = special(x, y, c, e) * mask;
+        {
+            const std::vector<Expr> values =
+                ms_glare::element_values(field, dx, dy, e, &angular, image, &lookup, &streaks);
+            std::vector<Expr> lit;
+            for (const Expr &value : values)
+                lit.push_back(value * atmo * brighter * texture_noise);
+            special(x, y, e) = Tuple(lit);
+        }
+        noisy(x, y, e) = Tuple(special(x, y, e)[0] * mask[0], special(x, y, e)[1] * mask[1],
+                               special(x, y, e)[2] * mask[2]);
         // The sum of the elements, each where it reaches (none of size 0, no shadow's row):
         // those without a shadow, those with one, those with a radius noise (apart: the
         // shadow costs another element's value, the noise its octaves).
@@ -341,52 +358,65 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
         RDom es = list(plain, shadowed_count, "es");
         RDom en = list(plain + shadowed_count, special_count, "en");
         RDom ens = list(plain + shadowed_count + special_count, both, "ens");
-        sum_of(x, y, c) = 0.0f;
-        sum_of(x, y, c) += element(x, y, c, el);
-        sum_of(x, y, c) += shadowed(x, y, c, es);
-        sum_of(x, y, c) += special(x, y, c, en);
-        sum_of(x, y, c) += noisy(x, y, c, ens);
-        flare(x, y, c) = select(c < 3, sum_of(x, y, min(c, 2)) * visible(0, 0, 0), 0.0f);
+        // (the three channels: a Tuple)
+        sum_of(x, y) = Tuple(0.0f, 0.0f, 0.0f);
+        auto add = [&](Func f, RDom r) {
+            sum_of(x, y) = Tuple(sum_of(x, y)[0] + f(x, y, r)[0], sum_of(x, y)[1] + f(x, y, r)[1],
+                                 sum_of(x, y)[2] + f(x, y, r)[2]);
+        };
+        add(element, el);
+        add(shadowed, es);
+        add(special, en);
+        add(noisy, ens);
+        Expr summed = mux(c, {sum_of(x, y)[0], sum_of(x, y)[1], sum_of(x, y)[2], sum_of(x, y)[2]});
+        flare(x, y, c) = select(c < 3, summed * visible(0, 0, 0), 0.0f);
 
         texels.dim(0).set_bounds(0, GLARE_TEXEL_ROW);
         noise_draws.dim(0).set_bounds(0, MS_NOISE_WORDS).dim(1).set_bounds(0, 1);
         rows.dim(0).set_bounds(0, GLARE_FIELDS);
-        rows.dim(1).set_bounds(0, GLARE_MAX_ROWS);
+        rows.dim(1).set_min(0); // (the rows in use: `count`, at least 1)
         noise_rows.dim(0).set_bounds(0, GLARE_FIELDS);
-        noise_rows.dim(1).set_bounds(0, GLARE_MAX_ELEMENTS);
+        noise_rows.dim(1).set_min(0); // (the noise slots in use, at least 1)
         ms::interleaved(visible);
         ms::interleaved(flare);
         Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
         flare.bound(c, 0, 4).reorder(c, x, y);
-        sum_of.compute_at(flare, gpu ? xi : x).bound(c, 0, 3).reorder(c, x, y);
+        sum_of.compute_at(flare, gpu ? xi : x);
         atmosphere.compute_at(flare, gpu ? xi : x);
         // (the noises of every row: none but the noisy ones cost anything, their octaves
         // and taps empty)
         profile.compute_root().bound(c, 0, 3).reorder(k, c, e);
-        noises.compute_root().bound(i, 0, ANGLES).bound(e, 0, GLARE_MAX_ELEMENTS).bound(which, 0, 2);
-        thresholded.compute_root().bound(i, 0, ANGLES).bound(e, 0, GLARE_MAX_ELEMENTS);
-        pn.sums.compute_root().bound(i, 0, ANGLES + 1).bound(e, 0, GLARE_MAX_ELEMENTS);
-        pn.boxed.compute_root().bound(i, 0, ANGLES).bound(e, 0, GLARE_MAX_ELEMENTS);
-        pn.sums2.compute_root().bound(i, 0, ANGLES + 1).bound(e, 0, GLARE_MAX_ELEMENTS);
-        streak_table.compute_root().bound(si, 0, STREAK_SAMPLES).bound(e, 0, GLARE_MAX_ELEMENTS);
+        noises.compute_root().bound(i, 0, ANGLES).bound(e, 0, noise_slots).bound(which, 0, 2);
+        thresholded.compute_root().bound(i, 0, ANGLES).bound(e, 0, noise_slots);
+        pn.sums.compute_root().bound(i, 0, ANGLES + 1).bound(e, 0, noise_slots);
+        pn.boxed.compute_root().bound(i, 0, ANGLES).bound(e, 0, noise_slots);
+        pn.sums2.compute_root().bound(i, 0, ANGLES + 1).bound(e, 0, noise_slots);
+        streak_table.compute_root().bound(si, 0, STREAK_SAMPLES).bound(e, 0, noise_slots);
         lit_texels.compute_root();
         if (gpu) {
             Var io("io"), ii("ii");
             Var to("to"), ti("ti"), tvo("tvo"), tvi("tvi");
             lit_texels.gpu_tile(tu_, tv_, to, tvo, ti, tvi, 64, 4);
-            noises.gpu_tile(i, io, ii, 64);
+            // (one launch for every row, channel, slot: blocks across them too)
+            noises.gpu_tile(i, io, ii, 64).gpu_blocks(e, which);
             Var ko("ko"), ki("ki");
-            profile.gpu_tile(k, ko, ki, 128);
-            thresholded.gpu_tile(i, io, ii, 64);
+            profile.gpu_tile(k, ko, ki, 128).gpu_blocks(c, e);
+            thresholded.gpu_tile(i, io, ii, 64).gpu_blocks(e);
             // (the running sums: a thread per noise slot)
             Var eo("eo"), ei("ei");
-            pn.sums.gpu_tile(i, io, ii, 64);
-            pn.sums.update().split(e, eo, ei, GLARE_MAX_ELEMENTS).gpu_blocks(eo).gpu_threads(ei);
-            pn.boxed.gpu_tile(i, io, ii, 64);
-            pn.sums2.gpu_tile(i, io, ii, 64);
-            pn.sums2.update().split(e, eo, ei, GLARE_MAX_ELEMENTS).gpu_blocks(eo).gpu_threads(ei);
+            pn.sums.gpu_tile(i, io, ii, 64).gpu_blocks(e);
+            pn.sums.update()
+                .split(e, eo, ei, 32, TailStrategy::GuardWithIf)
+                .gpu_blocks(eo)
+                .gpu_threads(ei);
+            pn.boxed.gpu_tile(i, io, ii, 64).gpu_blocks(e);
+            pn.sums2.gpu_tile(i, io, ii, 64).gpu_blocks(e);
+            pn.sums2.update()
+                .split(e, eo, ei, 32, TailStrategy::GuardWithIf)
+                .gpu_blocks(eo)
+                .gpu_threads(ei);
             Var so("so"), sj("sj");
-            streak_table.gpu_tile(si, so, sj, 64);
+            streak_table.gpu_tile(si, so, sj, 64).gpu_blocks(e);
         } else {
             lit_texels.parallel(tv_).vectorize(tu_, 8);
             noises.parallel(e).vectorize(i, 8);
@@ -399,10 +429,6 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
             pn.sums2.update().parallel(e);
             streak_table.parallel(e).vectorize(si, 8);
         }
-        sum_of.update(0).reorder(c, el);
-        sum_of.update(1).reorder(c, es);
-        sum_of.update(2).reorder(c, en);
-        sum_of.update(3).reorder(c, ens);
         if (gpu)
             flare.unroll(c).gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
         else

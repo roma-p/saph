@@ -353,7 +353,7 @@ static const MsParam params[] = {
 typedef struct {
     MsImage *source, *occluder, *rows, *noise_rows, *texels, *draws, *visible, *flare, *glowed,
         *output;
-    int from, invert, count, blur, combine, tint;
+    int from, invert, count, noise_count, blur, combine, tint;
     int sizes[GLARE_DRAW_LISTS]; // the rows drawn, by how (GLARE_DRAW_*): list k's size
     float spot[3];               // the occlusion's disc: its centre, its radius (pixels)
     int square;                  // the half side of the square of pixels it may cover
@@ -763,9 +763,8 @@ static int same_noises(const float *a, const float *b) {
 
 // (a polar flare's noises across each of its sector's repeats; an element with the same noises
 // as the noisy element before it: across that one's repeats, but with its waves in them
-// (GLARE_WAVE_BLUR): its own)
-static void share_noises(float (*rows)[GLARE_FIELDS], int count,
-                         float (*noise_rows)[GLARE_FIELDS]) {
+// (GLARE_WAVE_BLUR): its own). Returns how many noise rows (at least 1: row 0, of 0 without).
+static int share_noises(float (*rows)[GLARE_FIELDS], int count, float (*noise_rows)[GLARE_FIELDS]) {
     int noises = 0;
     const float *before = NULL;
     for (int e = 0; e < count; ++e) {
@@ -784,6 +783,7 @@ static void share_noises(float (*rows)[GLARE_FIELDS], int count,
             memcpy(noise_rows[noises++], row, sizeof *noise_rows);
         row[GLARE_NOISE_SLOT] = (float)(k < noises ? k : 0);
     }
+    return noises > 0 ? noises : 1;
 }
 
 // The lens's images and MillSaph's textures it asks for: their texels, GLARE_TEXEL_ROW floats
@@ -817,8 +817,10 @@ static float *lens_texels(const MsRender *r, const MsJson *nodes, MsLensTextures
 // their sizes), one after the other, then the shadows' rows (their references renumbered).
 // Returns 0 without the memory.
 static int sort_rows(float (*rows)[GLARE_FIELDS], int count, int sizes[GLARE_DRAW_LISTS]) {
-    float (*sorted)[GLARE_FIELDS] = calloc(GLARE_MAX_ROWS, sizeof *sorted);
-    int *at = malloc(GLARE_MAX_ROWS * sizeof(int)), n = 0;
+    // (all `count` rows land in `sorted`, the undrawn last: the rows past them stay 0)
+    const size_t room = count > 0 ? (size_t)count : 1;
+    float (*sorted)[GLARE_FIELDS] = malloc(room * sizeof *sorted);
+    int *at = malloc(room * sizeof(int)), n = 0;
     if (!sorted || !at) {
         free(sorted);
         free(at);
@@ -844,7 +846,7 @@ static int sort_rows(float (*rows)[GLARE_FIELDS], int count, int sizes[GLARE_DRA
     for (int e = 0; e < n; ++e)
         if (sorted[e][GLARE_SHADOW_ROW] > 0)
             sorted[e][GLARE_SHADOW_ROW] = (float)(at[(int)sorted[e][GLARE_SHADOW_ROW] - 1] + 1);
-    memcpy(rows, sorted, sizeof *sorted * GLARE_MAX_ROWS);
+    memcpy(rows, sorted, sizeof *sorted * (size_t)n);
     free(sorted);
     free(at);
     return 1;
@@ -886,8 +888,9 @@ static int draw(const MsRender *r, Job *j, float (*rows)[GLARE_FIELDS],
     MsImage source, occluder, rows_image, noise_image, texels_image, draws_image, visible_image,
         flare_image, glowed_image, output;
     ms_input_image(&source, r, SOURCE);
-    ms_image(&rows_image, &rows[0][0], GLARE_FIELDS, GLARE_FIELDS, GLARE_MAX_ROWS, 1);
-    ms_image(&noise_image, &noise_rows[0][0], GLARE_FIELDS, GLARE_FIELDS, GLARE_MAX_ELEMENTS, 1);
+    // (the rows and noise rows in use alone: uploaded at each render)
+    ms_image(&rows_image, &rows[0][0], GLARE_FIELDS, GLARE_FIELDS, j->count > 0 ? j->count : 1, 1);
+    ms_image(&noise_image, &noise_rows[0][0], GLARE_FIELDS, GLARE_FIELDS, j->noise_count, 1);
     ms_image(&texels_image, texels, GLARE_TEXEL_ROW, GLARE_TEXEL_ROW,
              texel_rows > 0 ? texel_rows : 1, 1);
     ms_image_uint(&draws_image, ms_lens_noise_draws, MS_NOISE_WORDS, MS_NOISE_WORDS, 1);
@@ -999,7 +1002,7 @@ static int render(const MsRender *r) {
                                      &textures)) < 0) {
         snprintf(r->err, r->err_size, "the Lens is not a lens (JSON)");
     } else {
-        share_noises(rows, j.count, noise_rows);
+        j.noise_count = share_noises(rows, j.count, noise_rows);
         texels = lens_texels(r, nodes, &textures, &texel_rows);
         if (texels && !sort_rows(rows, j.count, j.sizes))
             ms_out_of_memory(r);
