@@ -46,42 +46,6 @@ enum { SOURCE, OCCLUSION };
 static const char *const combine_entries[] = {"Screen", "Add", "Flare Only"};
 static const char *const occlusion_entries[] = {"None", "Luma", "Alpha"};
 
-// MillSaph's default lens: a warm glow and star at the hotspot, a streak, ghosts along the
-// axis (discs, rings, a hexagon), a wide faint ring past the pivot, and the lens's dirt lit
-// around the hotspot (MillSaph's own texture).
-static const char default_lens[] =
-    "{\"elements\": [\n"
-    " {\"type\": \"blob\", \"name\": \"Glow\", \"center\": 1, \"size\": 1.2, \"brightness\": 0.35,"
-    " \"colors\": [1, 0.85, 0.7]},\n"
-    " {\"type\": \"blob\", \"name\": \"Core\", \"center\": 1, \"size\": 0.25, \"brightness\": 0.9,"
-    " \"colors\": [1, 0.97, 0.92]},\n"
-    " {\"type\": \"rays\", \"name\": \"Star\", \"center\": 1, \"size\": 0.9, \"brightness\": 0.2,"
-    " \"ray_number\": 12, \"ray_width\": 0.015, \"color\": [1, 0.92, 0.85]},\n"
-    " {\"type\": \"rays\", \"name\": \"Streak\", \"center\": 1, \"size\": 2.5, \"brightness\": "
-    "0.12,"
-    " \"ray_number\": 2, \"ray_width\": 0.006, \"color\": [0.75, 0.85, 1]},\n"
-    " {\"type\": \"spot\", \"name\": \"Ghost 1\", \"center\": 0.55, \"size\": 0.12,"
-    " \"brightness\": 0.1, \"radii\": [0, 0.8, 1],"
-    " \"colors\": [0.6, 0.8, 1, 0.7, 0.9, 1, 0.4, 0.6, 1]},\n"
-    " {\"type\": \"ring\", \"name\": \"Ghost Ring\", \"center\": 0.25, \"size\": 0.3,"
-    " \"brightness\": 0.06, \"radii\": [0.8, 0.95, 1], \"colors\": [0, 0, 0, 1, 0.8, 0.5, 0, 0, "
-    "0]},\n"
-    " {\"type\": \"blob\", \"name\": \"Ghost 2\", \"center\": -0.3, \"size\": 0.35,"
-    " \"brightness\": 0.06, \"colors\": [0.6, 1, 0.7]},\n"
-    " {\"type\": \"fancy_spot\", \"name\": \"Hexagon\", \"center\": -0.7, \"size\": 0.22,"
-    " \"brightness\": 0.08, \"n_sides\": 6, \"roundness\": 0.15, \"blur_gradient\": 0.2,"
-    " \"radii\": [0, 1], \"colors\": [0.5, 0.6, 1, 0.8, 0.7, 1]},\n"
-    " {\"type\": \"blob\", \"name\": \"Ghost 3\", \"center\": -1.1, \"size\": 0.18,"
-    " \"brightness\": 0.07, \"colors\": [1, 0.6, 0.4], \"scale_brightness_by_dist\": 0.5},\n"
-    " {\"type\": \"ring\", \"name\": \"Halo\", \"center\": -1.5, \"size\": 0.7, \"brightness\": "
-    "0.03,"
-    " \"radii\": [0.85, 0.95, 1], \"colors\": [0, 0, 0, 0.8, 0.9, 1, 0, 0, 0],"
-    " \"offset_stretch_by_dist\": 0.3},\n"
-    " {\"type\": \"blob\", \"name\": \"Lens Dirt\", \"center\": 1, \"size\": 1.0,"
-    " \"brightness\": 0.18, \"colors\": [1, 0.95, 0.9], \"image\": {\"generate\": \"dirt\","
-    " \"seed\": 1}, \"image_absolute_position_p\": 1, \"image_absolute_size_p\": 1}\n"
-    "]}\n";
-
 enum {
     PRESET,
     EDIT_LENS,
@@ -167,9 +131,11 @@ static const MsParam params[] = {
     [PRESET] = {.type = MS_PARAM_CHOICE,
                 .name = "preset",
                 .label = "Preset",
-                .hint = "The lens: the Lens text, or one of MillSaph's presets.",
+                .hint = "The lens: the Lens text, or one of MillSaph's first lenses (kept for the "
+                        "scripts using them).",
                 .entries = ms_lensflare_preset_menu,
-                .entry_count = ARRAY_SIZE(ms_lensflare_preset_menu)},
+                .entry_count = ARRAY_SIZE(ms_lensflare_preset_menu),
+                .hidden = 1},
     [EDIT_LENS] = {.type = MS_PARAM_BUTTON,
                    .name = "edit_lens",
                    .label = "Edit Lens",
@@ -182,7 +148,7 @@ static const MsParam params[] = {
               .hint = "The flare's elements, as JSON text: {\"elements\": [...]}, each a blob, "
                       "spot, ring, rays, polar_flare or fancy_spot at `center` along the axis "
                       "(1: the hotspot, 0: the pivot).",
-              .def_text = default_lens},
+              .def_text = ms_lensflare_default_lens},
     [SCALE_WIDTHS] = {.type = MS_PARAM_WIDTH,
                       .name = "scale_widths",
                       .label = "Scale Widths",

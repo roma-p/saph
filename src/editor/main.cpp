@@ -39,7 +39,6 @@
 #include "preview.h"
 #include "app.h"
 #include "window.h"
-#include "lensflare_presets.h" // (generated from presets/lensflare)
 
 namespace editor {
 
@@ -446,10 +445,9 @@ void preview_panel(App &app) {
 
 // ------------------------------------------------------------------ the presets
 
-// The dock's presets: the compiled ones, then the bundle's files not among them, by name.
+// The dock's presets: the bundle's Lens Flare presets, in the reference's order (as the preset
+// window lists them: Default first, then by name, whatever the case).
 void load_presets(App &app) {
-    for (int i = 0; i < MS_LENSFLARE_PRESETS; ++i)
-        app.presets.push_back({ms_lensflare_preset_menu[i + 1], ms_lensflare_preset_texts[i]});
     char dir[2048];
     if (ms_presets_dir("lensflare", dir, sizeof dir)) {
         std::vector<LensPreset> found;
@@ -467,8 +465,14 @@ void load_presets(App &app) {
                              [&](const LensPreset &p) { return p.name == name; }))
                 found.push_back({name, j["params"]["lens_"].get<std::string>()});
         }
-        std::sort(found.begin(), found.end(), [](const LensPreset &a, const LensPreset &b) {
-            return a.name < b.name;
+        const auto lower = [](std::string s) {
+            for (char &c : s)
+                c = (char)std::tolower((unsigned char)c);
+            return s;
+        };
+        std::sort(found.begin(), found.end(), [&](const LensPreset &a, const LensPreset &b) {
+            const bool da = a.name == "Default", db = b.name == "Default";
+            return da != db ? da : lower(a.name) < lower(b.name);
         });
         app.presets.insert(app.presets.end(), found.begin(), found.end());
     }
@@ -901,7 +905,8 @@ int main(int argc, char **argv) {
             select = std::atoi(argv[i + 1]);
     }
     std::string err;
-    const std::string text = in_path.empty() ? std::string(ms_lensflare_preset_texts[0]) : window::read_file(in_path);
+    const std::string text =
+        in_path.empty() ? std::string("{\"elements\": []}") : window::read_file(in_path);
     if (!lens::parse(text, app.lens, err)) {
         std::fprintf(stderr, "millsaph_lens_editor: %s\n", err.c_str());
         lens::parse("{\"elements\": []}", app.lens, err);

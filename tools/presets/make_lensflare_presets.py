@@ -1,8 +1,9 @@
-# Writes MillSaph's own Lens Flare presets (presets/lensflare/*.json, tagged MillSaph): looks built from the
+# Writes MillSaph's first own Lens Flare lenses (src/effects/lensflare_legacy/*.json, tagged MillSaph;
+# the Lens Flare's hidden Preset menu, kept for the scripts using them): looks built from the
 # element types the engine draws and MillSaph's generated textures.
 import json, os, sys
 
-# python3 tools/presets/make_lensflare_presets.py presets/lensflare
+# python3 tools/presets/make_lensflare_presets.py src/effects/lensflare_legacy
 OUT = sys.argv[1]
 os.makedirs(OUT, exist_ok=True)
 
