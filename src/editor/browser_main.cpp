@@ -60,6 +60,43 @@ std::string lower(std::string s) {
     return s;
 }
 
+// A preset file's name and tags, read without the rest (its settings: a lens text can be a
+// third of a megabyte, read for every preset each time the window opens): the members before
+// "params", the file's first object only.
+struct Head : nlohmann::json::json_sax_t {
+    std::string member, name;
+    std::vector<std::string> tags;
+    bool is_preset = false;
+    int depth = 0;
+    bool null() override { return true; }
+    bool boolean(bool) override { return true; }
+    bool number_integer(number_integer_t) override { return true; }
+    bool number_unsigned(number_unsigned_t) override { return true; }
+    bool number_float(number_float_t, const string_t &) override { return true; }
+    bool string(string_t &v) override {
+        if (depth == 1 && member == "name")
+            name = v;
+        else if (depth == 2 && member == "tags")
+            tags.push_back(v);
+        return true;
+    }
+    bool binary(binary_t &) override { return true; }
+    bool start_object(std::size_t) override { return ++depth > 0; }
+    bool key(string_t &k) override {
+        if (depth == 1)
+            member = k;
+        if (depth == 1 && k == "params")
+            is_preset = true;
+        return !(depth == 1 && k == "params"); // (the settings: not read)
+    }
+    bool end_object() override { return --depth >= 0; }
+    bool start_array(std::size_t) override { return ++depth > 0; }
+    bool end_array() override { return --depth >= 0; }
+    bool parse_error(std::size_t, const std::string &, const nlohmann::detail::exception &) override {
+        return false;
+    }
+};
+
 // The presets of `dir`: "Default" first, then by name (case aside).
 void load(App &app, const std::string &dir) {
     std::error_code ec;
@@ -67,21 +104,29 @@ void load(App &app, const std::string &dir) {
     for (const auto &entry : fs::directory_iterator(dir, ec)) {
         if (entry.path().extension() != ".json")
             continue;
-        nlohmann::json j = nlohmann::json::parse(window::read_file(entry.path().string()), nullptr, false);
-        if (!j.is_object() || !j.contains("params"))
+        // (the file's start, its whole only when the start does not reach "params")
+        Head head;
+        std::ifstream f(entry.path(), std::ios::binary);
+        std::string start(65536, '\0');
+        f.read(&start[0], (std::streamsize)start.size());
+        start.resize((size_t)f.gcount());
+        nlohmann::json::sax_parse(start, &head);
+        if (!head.is_preset) {
+            head = Head();
+            nlohmann::json::sax_parse(window::read_file(entry.path().string()), &head);
+        }
+        if (!head.is_preset)
             continue;
         Preset p;
         p.path = entry.path().string();
         p.thumbnail = fs::path(entry.path()).replace_extension(".png").string();
-        p.name = j.value("name", entry.path().stem().string());
+        p.name = head.name.empty() ? entry.path().stem().string() : head.name;
         p.lower = lower(p.name);
-        if (j.contains("tags") && j["tags"].is_array())
-            for (const auto &t : j["tags"])
-                if (t.is_string()) {
-                    p.tags.push_back(t.get<std::string>());
-                    tags.insert(t.get<std::string>());
-                    p.lower += " " + lower(t.get<std::string>());
-                }
+        for (const auto &t : head.tags) {
+            p.tags.push_back(t);
+            tags.insert(t);
+            p.lower += " " + lower(t);
+        }
         app.presets.push_back(std::move(p));
     }
     std::sort(app.presets.begin(), app.presets.end(), [](const Preset &a, const Preset &b) {

@@ -136,6 +136,14 @@ std::string read_file(const fs::path &path) {
 bool render(const MsEffect *e, const std::string &text, const std::vector<float> &source,
             const fs::path &out, std::string &err, bool flare) {
     Table t{e, std::vector<double>(e->param_count, 0.0), std::vector<std::string>(e->param_count)};
+    // (a new instance's values, as a host has them: a preset keeps some, MsParam.kept)
+    for (int i = 0; i < e->param_count; ++i) {
+        const MsParam *p = &e->params[i];
+        const double unit = p->type == MS_PARAM_POINT ? W : p->type == MS_PARAM_POINT_Y ? H : 1;
+        t.values[i] = p->def * unit;
+        if (p->type == MS_PARAM_STRING && p->def_text)
+            t.texts[i] = p->def_text;
+    }
     MsHost host = {get_text, set_text, get_value, set_value, &t, frame_size};
     char message[512] = "";
     if (!ms_apply_preset(e, &host, text.c_str(), text.size(), message, sizeof message)) {
