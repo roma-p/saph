@@ -386,8 +386,7 @@ static int run_occlusion(MsApi api, void *user) {
                      MS_FLOAT("centre_x", j->spot[0]), MS_FLOAT("centre_y", j->spot[1]),
                      MS_FLOAT("radius", j->spot[2]), MS_INT("reach", j->square),
                      MS_INT("origin_x", j->origin[0]), MS_INT("origin_y", j->origin[1]),
-                     MS_INT("image_width", j->origin[2]),
-                     MS_INT("image_height", j->origin[3]),
+                     MS_INT("image_width", j->origin[2]), MS_INT("image_height", j->origin[3]),
                      MS_IMAGE("visible", j->visible));
 }
 
@@ -544,7 +543,20 @@ static int edit_lens(MsHost *host, char *err, size_t err_size) {
     int ok = f && fputs(lens, f) >= 0;
     if (f)
         fclose(f);
-    const char *argv[] = {editor, "--in", in, "--out", out, NULL};
+    // The editor's preview framed as the node (as the reference's editor shows it): the hotspot
+    // and the pivot as fractions of the frame (y up), Scale Widths.
+    char hotspot[64] = "", pivot[64] = "", widths[32];
+    double frame[2];
+    if (host->frame_size && host->frame_size(host, frame) && frame[0] > 0 && frame[1] > 0) {
+        snprintf(hotspot, sizeof hotspot, "%.6g,%.6g", host->get_value(host, "hotspot") / frame[0],
+                 host->get_value(host, "hotspot_y") / frame[1]);
+        snprintf(pivot, sizeof pivot, "%.6g,%.6g", host->get_value(host, "pivot") / frame[0],
+                 host->get_value(host, "pivot_y") / frame[1]);
+    }
+    snprintf(widths, sizeof widths, "%.6g", host->get_value(host, params[SCALE_WIDTHS].name));
+    const char *argv[] = {editor,  "--in",     in,     "--out",
+                          out,     "--widths", widths, hotspot[0] ? "--hotspot" : NULL,
+                          hotspot, "--pivot",  pivot,  NULL};
     const int code = ok ? ms_run_program(argv) : -1;
     char *edited = NULL;
     if (code == 0) { // saved: the file's text

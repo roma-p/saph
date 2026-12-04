@@ -8,7 +8,7 @@
 #include <vector>
 
 struct PreviewSettings {
-    double hotspot[2] = {0.72, 0.62}; // fractions of the frame, y up
+    double hotspot[2] = {0.2778, 0.6173}; // fractions of the frame, y up (a new node's)
     double pivot[2] = {0.5, 0.5};
     double scale_widths = 0.21; // MS_LensFlare's, a fraction of the width
     double brightness = 1.0;

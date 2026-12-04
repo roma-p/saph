@@ -405,6 +405,7 @@ if(MILLSAPH_EDITOR)
   millsaph_bundle_tool(millsaph_lens_editor src/editor/main.cpp src/editor/changes.cpp
     src/editor/properties.cpp src/editor/lens.cpp src/editor/gradient.cpp src/editor/preview.cpp)
   target_link_libraries(millsaph_lens_editor PRIVATE millsaph_core)
+  target_include_directories(millsaph_lens_editor PRIVATE ${third_party}/stb) # (the presets' pictures)
   if(NOT WIN32 AND NOT APPLE)
     target_link_libraries(millsaph_lens_editor PRIVATE m)
   endif()

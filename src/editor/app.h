@@ -32,6 +32,7 @@ struct Thumb {
 // (presets/lensflare/*.json: the converted lenses too), by name.
 struct LensPreset {
     std::string name, text;
+    std::string picture; // its pre-rendered thumbnail (the preset window's), "" if none
 };
 
 // The file dialog's action.
