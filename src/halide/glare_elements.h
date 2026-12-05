@@ -667,7 +667,9 @@ inline Expr element_value(const Field &field, Expr dx, Expr dy, Expr c, Expr e,
 // (the frame, the radius, the sectors, the noises, the rays) once, the channels' parts (the
 // profile, the image (image(c), or none), the gain) each, with the same operations. `only`: the
 // elements' kind (GLARE_KIND) when they all have it, their value alone computed (the same;
-// GLARE_BARE_STOPS: stops without the options ElementFrame::pick tests, those left out);
+// GLARE_BARE_STOPS: stops without the options ElementFrame::pick tests, those left out;
+// GLARE_SECTOR_STOPS: the same with their sector; GLARE_BARE_RAYS: rays the same, without
+// shift_edge);
 // -1: any kind, every kind's value computed for the one kept. `tables`: the rays' lines and the
 // frames' constants from tables (else computed here).
 inline std::vector<Expr> element_values(const Field &field, Expr dx, Expr dy, Expr e,
@@ -676,9 +678,10 @@ inline std::vector<Expr> element_values(const Field &field, Expr dx, Expr dy, Ex
                                         int only = -1, const Tables *tables = nullptr) {
     auto f = [&](int i) { return field(i, e); };
     Expr kind = f(GLARE_KIND);
-    const bool bare = only == GLARE_BARE_STOPS;
+    const bool sectored = only == GLARE_SECTOR_STOPS;
+    const bool bare = only == GLARE_BARE_STOPS || sectored || only == GLARE_BARE_RAYS;
     if (bare)
-        only = GLARE_STOPS;
+        only = only == GLARE_BARE_RAYS ? GLARE_RAYS : GLARE_STOPS;
     const ElementFrame m = element_frame(field, dx, dy, e, tables, bare, only);
     Expr falloff = falloff_value(field, m, e);
     Expr r = stops_radius(field, m, e, noise);
@@ -686,7 +689,9 @@ inline std::vector<Expr> element_values(const Field &field, Expr dx, Expr dy, Ex
     // (a sector of a whole turn without softness: 1, as sector_window's; no waves: 1, as
     // sector_waves')
     Expr whole = f(GLARE_WIDTH) >= 2.0f * PI - 1e-5f && f(GLARE_SOFTNESS) == 0.0f;
-    Expr window = m.pick(f(GLARE_SECTOR) != 0.0f && !whole, sector_window(field, m, e, u, v), 1.0f);
+    Expr sector = f(GLARE_SECTOR) != 0.0f && !whole;
+    Expr window = sectored ? select(sector, sector_window(field, m, e, u, v), 1.0f)
+                           : m.pick(sector, sector_window(field, m, e, u, v), 1.0f);
     Expr waves = m.pick(f(GLARE_WAVE) != 0.0f, sector_waves(field, e, u, v), 1.0f);
     Expr nb, nv, mode, both;
     if (noise) {

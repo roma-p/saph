@@ -24,7 +24,12 @@ enum {
     // (Lens Flare's draw) stops without shift_edge, stretch_distort, limacon, radius waves, waves,
     // radius noise, or a sector short of a whole turn or soft: none of those computed
     GLARE_BARE_STOPS = GLARE_KINDS,
-    GLARE_PARTS = GLARE_KINDS + 1, // a list's parts: one per kind, and the bare stops
+    // (Lens Flare's draw) bare stops but for their sector, short of a whole turn or soft
+    GLARE_SECTOR_STOPS = GLARE_KINDS + 1,
+    // (Lens Flare's draw) rays in Lens Flare's turned frame without shift_edge
+    GLARE_BARE_RAYS = GLARE_KINDS + 2,
+    GLARE_PARTS = GLARE_KINDS + 3, // a list's parts: one per kind, the bare and sector stops,
+                                   // the bare rays
 };
 
 // Lens Flare: how a row is drawn (ms_lensflare_draw sums each list apart: the shadow costs

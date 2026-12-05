@@ -391,7 +391,8 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
             auto at = [&](int k) { return reach_table(k, clamp(r, 0, count - 1)); };
             Expr ex = cast<float>(x) + 0.5f - at(REACH_X);
             Expr ey = cast<float>(y) + 0.5f - at(REACH_Y);
-            Expr reach = at(kind == GLARE_BARE_STOPS ? REACH_BARE : REACH_ANY);
+            Expr reach = at(kind == GLARE_BARE_STOPS || kind == GLARE_SECTOR_STOPS ? REACH_BARE
+                                                                                : REACH_ANY);
             r.where(ex * ex + ey * ey <= reach * reach);
             return r;
         };

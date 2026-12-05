@@ -836,17 +836,31 @@ static float *lens_texels(const MsRender *r, const MsJson *nodes, MsLensTextures
     return texels;
 }
 
-// Whether row `row` is bare stops (GLARE_BARE_STOPS: as the kernel leaves out, none of the
-// options it tests, in Lens Flare's turned frame; a roundness at most 1, for their reach,
-// bare_reach).
-static int bare_stops(const float *row) {
-    const float whole_turn = 2.0f * 3.14159265358979f - 1e-5f;
+// Whether row `row` is stops without the options the kernel leaves out of bare stops but for
+// their sector, in Lens Flare's turned frame; a roundness at most 1, for their reach,
+// bare_reach.
+static int plain_stops(const float *row) {
     return row[GLARE_KIND] == GLARE_STOPS && row[GLARE_TURNED_FRAME] == 1 &&
-           row[GLARE_SHIFT_EDGE] == 0 &&
-           row[GLARE_DISTORT] == 0 && row[GLARE_LIMACON] == 0 && row[GLARE_RW_MIN] == 1 &&
-           row[GLARE_RW_MAX] == 1 && row[GLARE_WAVE] == 0 && row[GLARE_RN_OCTAVES] <= 0 &&
-           row[GLARE_ROUNDNESS] <= 1 &&
-           (row[GLARE_SECTOR] == 0 || (row[GLARE_WIDTH] >= whole_turn && row[GLARE_SOFTNESS] == 0));
+           row[GLARE_SHIFT_EDGE] == 0 && row[GLARE_DISTORT] == 0 && row[GLARE_LIMACON] == 0 &&
+           row[GLARE_RW_MIN] == 1 && row[GLARE_RW_MAX] == 1 && row[GLARE_WAVE] == 0 &&
+           row[GLARE_RN_OCTAVES] <= 0 && row[GLARE_ROUNDNESS] <= 1;
+}
+
+// Whether their sector is a whole turn without softness (or none).
+static int whole_sector(const float *row) {
+    const float whole_turn = 2.0f * 3.14159265358979f - 1e-5f;
+    return row[GLARE_SECTOR] == 0 || (row[GLARE_WIDTH] >= whole_turn && row[GLARE_SOFTNESS] == 0);
+}
+
+// Whether row `row` is bare stops (GLARE_BARE_STOPS: as the kernel leaves out, none of the
+// options it tests).
+static int bare_stops(const float *row) { return plain_stops(row) && whole_sector(row); }
+
+// Whether row `row` is bare rays (GLARE_BARE_RAYS: in Lens Flare's turned frame, without
+// shift_edge).
+static int bare_rays(const float *row) {
+    return row[GLARE_KIND] == GLARE_RAYS && row[GLARE_TURNED_FRAME] == 1 &&
+           row[GLARE_SHIFT_EDGE] == 0;
 }
 
 // The rows drawn (none of size 0, no shadow's own row) in lists by how (GLARE_DRAW_*), each in
@@ -882,6 +896,10 @@ static int sort_rows(float (*rows)[GLARE_FIELDS], int count,
                                ? GLARE_DRAW_LISTS * GLARE_PARTS
                            : bare_stops(rows[e])
                                ? list * GLARE_PARTS + GLARE_BARE_STOPS
+                           : plain_stops(rows[e])
+                               ? list * GLARE_PARTS + GLARE_SECTOR_STOPS
+                           : bare_rays(rows[e])
+                               ? list * GLARE_PARTS + GLARE_BARE_RAYS
                                : list * GLARE_PARTS + kind;
             if (in != part)
                 continue;
