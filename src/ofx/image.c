@@ -204,10 +204,11 @@ static OfxStatus fetch_inputs(OfxImageEffectHandle effect, const MsEffect *e, co
 }
 
 // The log of the first renders of the session (REPORTED_RENDERS): where their time `t` went,
-// the inputs (`how`), the output (`copied` or in place), the settings.
-static void log_render(OfxImageEffectHandle effect, const MsEffect *e, const MsRender *r,
-                       char (*how)[32], const MsRunInfo *info, const double *t, int copied,
-                       const Image *dst, OfxRectI window, OfxRectI area) {
+// the inputs (`how`), the output (`copied` or in place), what the host asked (`in_args`: the
+// render scale, draft quality and interactive render, -1 when it does not say), the settings.
+static void log_render(OfxImageEffectHandle effect, OfxPropertySetHandle in_args, const MsEffect *e,
+                       const MsRender *r, char (*how)[32], const MsRunInfo *info, const double *t,
+                       int copied, const Image *dst, OfxRectI window, OfxRectI area) {
     static int reported;
     static MsMutex lock = MS_MUTEX_INIT;
     ms_mutex_lock(&lock);
@@ -218,6 +219,11 @@ static void log_render(OfxImageEffectHandle effect, const MsEffect *e, const MsR
         char *name = "?";
         if (ms_effect->getPropertySet(effect, &props) == kOfxStatOK)
             ms_prop->propGetString(props, kOfxPropLabel, 0, &name);
+        double scale[2] = {-1.0, -1.0};
+        int draft = -1, interactive = -1;
+        ms_prop->propGetDoubleN(in_args, kOfxImageEffectPropRenderScale, 2, scale);
+        ms_prop->propGetInt(in_args, kOfxImageEffectPropRenderQualityDraft, 0, &draft);
+        ms_prop->propGetInt(in_args, kOfxImageEffectPropInteractiveRenderStatus, 0, &interactive);
         char inputs_line[512] = "", settings[1024] = "";
         size_t used = 0;
         for (int c = 0; c < e->clip_count && used < sizeof inputs_line; ++c)
@@ -231,12 +237,13 @@ static void log_render(OfxImageEffectHandle effect, const MsEffect *e, const MsR
                                          e->params[i].name, r->values[i]);
         ms_log("render %d %s %dx%d on %s: fetch %.1f ms, copy in %.1f, effect %.1f (kernels "
                "with uploads %.1f, download %.1f), copy out %.1f, release %.1f (inputs: %s; "
-               "output %s, host %s; window %d %d %d %d, image %d %d %d %d); settings:%s",
+               "output %s, host %s; window %d %d %d %d, image %d %d %d %d; scale %g %g, draft %d, "
+               "interactive %d); settings:%s",
                number, name, area.x2 - area.x1, area.y2 - area.y1, ms_api_name(info->api),
                t[1] - t[0], t[2] - t[1], t[3] - t[2], info->kernels_ms, info->download_ms,
                t[4] - t[3], t[5] - t[4], inputs_line, copied ? "copied" : "in place", dst->depth,
                window.x1, window.y1, window.x2, window.y2, area.x1, area.y1, area.x2, area.y2,
-               settings);
+               scale[0], scale[1], draft, interactive, settings);
     }
 }
 
@@ -370,6 +377,6 @@ OfxStatus ms_render_with(OfxImageEffectHandle effect, OfxPropertySetHandle in_ar
     release_image(&dst);
     t[5] = ms_clock();
 
-    log_render(effect, e, r, how, &info, t, result != NULL, &dst, window, area);
+    log_render(effect, in_args, e, r, how, &info, t, result != NULL, &dst, window, area);
     return status;
 }

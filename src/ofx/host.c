@@ -41,7 +41,13 @@ static void log_host(void) {
         if (!optional[i].present)
             used +=
                 (size_t)snprintf(missing + used, sizeof missing - used, " %s", optional[i].name);
-    ms_log("host %s %s; without:%s", name, version, used ? missing : " nothing");
+    // (render scales other than 1 and draft renders: whether the host says it may ask for them,
+    // -1 when it does not say)
+    int scales = -1, draft = -1;
+    ms_prop->propGetInt(ofx_host->host, kOfxImageEffectPropSupportsMultiResolution, 0, &scales);
+    ms_prop->propGetInt(ofx_host->host, kOfxImageEffectPropRenderQualityDraft, 0, &draft);
+    ms_log("host %s %s; without:%s; multi-resolution %d, draft %d", name, version,
+           used ? missing : " nothing", scales, draft);
 }
 
 OfxStatus ms_load(void) {
