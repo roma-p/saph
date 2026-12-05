@@ -22,7 +22,8 @@ enum {
     GLARE_IMAGE = 3,   // Lens Flare's texture: its image alone (GLARE_TEX_*)
     GLARE_KINDS = 4,
     // (Lens Flare's draw) stops without shift_edge, stretch_distort, limacon, radius waves, waves,
-    // radius noise, or a sector short of a whole turn or soft: none of those computed
+    // or a sector short of a whole turn or soft: none of those computed (a radius noise that
+    // only shrinks them, kept)
     GLARE_BARE_STOPS = GLARE_KINDS,
     // (Lens Flare's draw) bare stops but for their sector, short of a whole turn or soft
     GLARE_SECTOR_STOPS = GLARE_KINDS + 1,

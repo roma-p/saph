@@ -837,13 +837,14 @@ static float *lens_texels(const MsRender *r, const MsJson *nodes, MsLensTextures
 }
 
 // Whether row `row` is stops without the options the kernel leaves out of bare stops but for
-// their sector, in Lens Flare's turned frame; a roundness at most 1, for their reach,
-// bare_reach.
+// their sector, in Lens Flare's turned frame; a roundness at most 1 and a radius noise that
+// only shrinks them (r_noise_min, max at most 1), for their reach, bare_reach.
 static int plain_stops(const float *row) {
     return row[GLARE_KIND] == GLARE_STOPS && row[GLARE_TURNED_FRAME] == 1 &&
            row[GLARE_SHIFT_EDGE] == 0 && row[GLARE_DISTORT] == 0 && row[GLARE_LIMACON] == 0 &&
            row[GLARE_RW_MIN] == 1 && row[GLARE_RW_MAX] == 1 && row[GLARE_WAVE] == 0 &&
-           row[GLARE_RN_OCTAVES] <= 0 && row[GLARE_ROUNDNESS] <= 1;
+           (row[GLARE_RN_OCTAVES] <= 0 || (row[GLARE_RN_MIN] <= 1 && row[GLARE_RN_MAX] <= 1)) &&
+           row[GLARE_ROUNDNESS] <= 1;
 }
 
 // Whether their sector is a whole turn without softness (or none).

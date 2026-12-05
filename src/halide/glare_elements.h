@@ -424,9 +424,9 @@ inline Expr stops_radius(const Field &field, const ElementFrame &m, Expr e, cons
     Expr r = m.pick(lo != 1.0f || hi != 1.0f,
                     r1 / (lo + (hi - lo) * pow(max(wave_c, 0.0f), f(GLARE_RW_SPIKE))), r1);
     if (noise) {
-        // (Lens Flare: the radius x r_noise_min..max by the radius noise)
+        // (Lens Flare: the radius x r_noise_min..max by the radius noise; bare elements' too)
         Expr lo_n = f(GLARE_RN_MIN), hi_n = f(GLARE_RN_MAX);
-        r = m.pick(f(GLARE_RN_OCTAVES) > 0.0f,
+        r = select(f(GLARE_RN_OCTAVES) > 0.0f,
                    r / max(lo_n + (hi_n - lo_n) * (*noise)(0,
                                                            select(shifted, whole / (2.0f * PI),
                                                                   sector_u(field, m, e)),
