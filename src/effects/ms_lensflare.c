@@ -357,8 +357,9 @@ typedef struct {
     MsImage *source, *occluder, *rows, *noise_rows, *texels, *draws, *visible, *flare, *glowed,
         *output;
     int from, invert, count, noise_count, blur, combine, tint;
-    // the rows drawn, by how (GLARE_DRAW_*) and kind (GLARE_KIND): part l x GLARE_KINDS + k's size
-    int parts[GLARE_DRAW_LISTS * GLARE_KINDS];
+    // the rows drawn, by how (GLARE_DRAW_*) and kind (GLARE_KIND, GLARE_BARE_STOPS): part
+    // l x GLARE_PARTS + k's size
+    int parts[GLARE_DRAW_LISTS * GLARE_PARTS];
     float spot[3];  // the occlusion's disc: its centre, its radius (pixels)
     int square;     // the half side of the square of pixels it may cover
     int origin[4];  // the first pixel of the part of the occluder it reads, the image's size
@@ -397,7 +398,7 @@ static int run_occlusion(MsApi api, void *user) {
 // The elements drawn, the Diffraction Glow, the finish; on `api`.
 static int run(MsApi api, void *user) {
     const Job *j = user;
-    enum { PARTS = GLARE_DRAW_LISTS * GLARE_KINDS };
+    enum { PARTS = GLARE_DRAW_LISTS * GLARE_PARTS };
     MsArg args[17 + PARTS] = {MS_IMAGE("rows", j->rows),
                               MS_IMAGE("noise_rows", j->noise_rows),
                               MS_IMAGE("texels", j->texels),
@@ -419,7 +420,8 @@ static int run(MsApi api, void *user) {
     static const char *const part_names[PARTS] = {"parts_0",  "parts_1",  "parts_2",  "parts_3",
                                                   "parts_4",  "parts_5",  "parts_6",  "parts_7",
                                                   "parts_8",  "parts_9",  "parts_10", "parts_11",
-                                                  "parts_12", "parts_13", "parts_14", "parts_15"};
+                                                  "parts_12", "parts_13", "parts_14", "parts_15",
+                                                  "parts_16", "parts_17", "parts_18", "parts_19"};
     int count = 17;
     for (int p = 0; p < PARTS; ++p)
         args[count++] = MS_INT(part_names[p], j->parts[p]);
@@ -832,11 +834,21 @@ static float *lens_texels(const MsRender *r, const MsJson *nodes, MsLensTextures
     return texels;
 }
 
+// Whether row `row` is bare stops (GLARE_BARE_STOPS: as the kernel leaves out, none of the
+// options it tests).
+static int bare_stops(const float *row) {
+    const float whole_turn = 2.0f * 3.14159265358979f - 1e-5f;
+    return row[GLARE_KIND] == GLARE_STOPS && row[GLARE_SHIFT_EDGE] == 0 &&
+           row[GLARE_DISTORT] == 0 && row[GLARE_LIMACON] == 0 && row[GLARE_RW_MIN] == 1 &&
+           row[GLARE_RW_MAX] == 1 && row[GLARE_WAVE] == 0 && row[GLARE_RN_OCTAVES] <= 0 &&
+           (row[GLARE_SECTOR] == 0 || (row[GLARE_WIDTH] >= whole_turn && row[GLARE_SOFTNESS] == 0));
+}
+
 // The rows drawn (none of size 0, no shadow's own row) in lists by how (GLARE_DRAW_*), each in
-// parts by kind (GLARE_KIND; `parts` their sizes), one after the other, then the shadows' rows
-// (their references renumbered). Returns 0 without the memory.
+// parts by kind (GLARE_KIND, and GLARE_BARE_STOPS; `parts` their sizes), one after the other,
+// then the shadows' rows (their references renumbered). Returns 0 without the memory.
 static int sort_rows(float (*rows)[GLARE_FIELDS], int count,
-                     int parts[GLARE_DRAW_LISTS * GLARE_KINDS]) {
+                     int parts[GLARE_DRAW_LISTS * GLARE_PARTS]) {
     // (all `count` rows land in `sorted`, the undrawn last: the rows past them stay 0)
     const size_t room = count > 0 ? (size_t)count : 1;
     float (*sorted)[GLARE_FIELDS] = malloc(room * sizeof *sorted);
@@ -846,7 +858,7 @@ static int sort_rows(float (*rows)[GLARE_FIELDS], int count,
         free(at);
         return 0;
     }
-    for (int part = 0; part <= GLARE_DRAW_LISTS * GLARE_KINDS; ++part)
+    for (int part = 0; part <= GLARE_DRAW_LISTS * GLARE_PARTS; ++part)
         for (int e = 0; e < count; ++e) {
             const int drawn = rows[e][GLARE_R] > 0 && rows[e][GLARE_HIDDEN] == 0;
             const int special = rows[e][GLARE_RN_OCTAVES] > 0 || rows[e][GLARE_NB] != 0 ||
@@ -857,13 +869,15 @@ static int sort_rows(float (*rows)[GLARE_FIELDS], int count,
                 (special ? GLARE_DRAW_SPECIAL : GLARE_DRAW_PLAIN) + (rows[e][GLARE_SHADOW_ROW] > 0);
             const int kind = (int)rows[e][GLARE_KIND];
             const int in = !drawn || kind < 0 || kind >= GLARE_KINDS
-                               ? GLARE_DRAW_LISTS * GLARE_KINDS
-                               : list * GLARE_KINDS + kind;
+                               ? GLARE_DRAW_LISTS * GLARE_PARTS
+                           : bare_stops(rows[e])
+                               ? list * GLARE_PARTS + GLARE_BARE_STOPS
+                               : list * GLARE_PARTS + kind;
             if (in != part)
                 continue;
             memcpy(sorted[n], rows[e], sizeof *sorted);
             at[e] = n++;
-            if (part < GLARE_DRAW_LISTS * GLARE_KINDS)
+            if (part < GLARE_DRAW_LISTS * GLARE_PARTS)
                 ++parts[part];
         }
     for (int e = 0; e < n; ++e)

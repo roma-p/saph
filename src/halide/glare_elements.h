@@ -265,16 +265,23 @@ struct ElementFrame {
     Expr ax, ay;         // scaled without the stretch
     Expr r0, th, angle, clip_r;
     Expr side; // cos(pi / the polygon's sides)
+    // (Lens Flare) a bare element's (GLARE_BARE_STOPS: none of the options pick() tests, each
+    // left out), else any element's
+    bool bare = false;
+    Expr pick(Expr option, Expr value, Expr otherwise) const {
+        return bare ? otherwise : select(option, value, otherwise);
+    }
 };
 
 inline ElementFrame element_frame(const Field &field, Expr dx, Expr dy, Expr e,
-                                  const Tables *tables = nullptr) {
+                                  const Tables *tables = nullptr, bool bare = false) {
     auto f = [&](int i) { return field(i, e); };
     std::vector<Expr> computed;
     if (!tables)
         computed = frame_constants(field, e);
     auto constant = [&](int k) { return tables ? tables->frame(k, e) : computed[k]; };
     ElementFrame m;
+    m.bare = bare;
     Expr kind = f(GLARE_KIND);
     // (Lens Flare's shift_edge s: the shape's radius on the screen x s cos(a) + sqrt(1 - s^2
     // sin^2(a)), a the pixel's angle from the shift's direction (in rel_width, rel_height's
@@ -288,8 +295,8 @@ inline ElementFrame element_frame(const Field &field, Expr dx, Expr dy, Expr e,
     Expr s_h = s_e * s_cos + sqrt(max(s_disc, 0.0f));
     Expr s_k = select(s_disc >= 0.0f && s_h > 1e-6f, 1.0f / max(s_h, 1e-6f), 1e9f);
     const Expr dx0 = dx, dy0 = dy; // (the angles still around the element's centre)
-    dx = select(s_e != 0.0f, dx * s_k, dx);
-    dy = select(s_e != 0.0f, dy * s_k, dy);
+    dx = m.pick(s_e != 0.0f, dx * s_k, dx);
+    dy = m.pick(s_e != 0.0f, dy * s_k, dy);
     m.rot = f(GLARE_ROTATE);
     m.sx = dx / f(GLARE_SCALE_X), m.sy = dy / f(GLARE_SCALE_Y);
     // (Lens Flare: scaled by rel_width, rel_height in the screen's frame (q), then turned by
@@ -325,8 +332,9 @@ inline ElementFrame element_frame(const Field &field, Expr dx, Expr dy, Expr e,
     Expr pscale = select(rho > 1e-4f, 1.0f / rho, 1e6f);
     Expr qa = dk * 0.515f, qb = 1.0f - dk * 0.311f, qc = dk * 0.213f - ey / Rd;
     Expr root = -2.0f * qc / (qb + sqrt(max(qb * qb - 4.0f * qa * qc, 0.0f)));
-    Expr ex_d = select(dk != 0.0f, ex / (1.0f + dk * 0.472f * root), pb != 0.0f, ex * pscale, ex);
-    ey = select(dk != 0.0f, root * Rd, pb != 0.0f, ey * pscale, ey);
+    Expr ex_d = m.pick(dk != 0.0f || pb != 0.0f,
+                       select(dk != 0.0f, ex / (1.0f + dk * 0.472f * root), ex * pscale), ex);
+    ey = m.pick(dk != 0.0f || pb != 0.0f, select(dk != 0.0f, root * Rd, ey * pscale), ey);
     ex = ex_d;
     m.r0 = sqrt(ex * ex + ey * ey);
     m.th = atan2(ey, ex);
@@ -346,8 +354,8 @@ inline ElementFrame element_frame(const Field &field, Expr dx, Expr dy, Expr e,
                              (dy0 / max(f(GLARE_REL_Y), 1e-6f)) * m.cr,
                          -bx * m.sr + by * m.cr);
         Expr around = atan2(oy, ox);
-        m.angle = select(s_e != 0.0f, around, m.angle);
-        m.th = select(s_e != 0.0f, around, m.th);
+        m.angle = m.pick(s_e != 0.0f, around, m.angle);
+        m.th = m.pick(s_e != 0.0f, around, m.th);
     }
     m.side = constant(FRAME_SIDE);
     m.clip_r = select(m.turned, select(kind == GLARE_RAYS, sqrt(m.qx * m.qx + m.qy * m.qy), m.r0),
@@ -405,12 +413,12 @@ inline Expr stops_radius(const Field &field, const ElementFrame &m, Expr e, cons
     Expr whole = turn_phase - 2.0f * PI * floor(turn_phase / (2.0f * PI));
     Expr wave_width = select(shifted, 2.0f * PI, f(GLARE_WIDTH));
     Expr wave_c = 0.5f + 0.5f * cos(f(GLARE_RW_FREQ) * whole * (2.0f * PI / wave_width));
-    Expr r = select(lo != 1.0f || hi != 1.0f,
+    Expr r = m.pick(lo != 1.0f || hi != 1.0f,
                     r1 / (lo + (hi - lo) * pow(max(wave_c, 0.0f), f(GLARE_RW_SPIKE))), r1);
     if (noise) {
         // (Lens Flare: the radius x r_noise_min..max by the radius noise)
         Expr lo_n = f(GLARE_RN_MIN), hi_n = f(GLARE_RN_MAX);
-        r = select(f(GLARE_RN_OCTAVES) > 0.0f,
+        r = m.pick(f(GLARE_RN_OCTAVES) > 0.0f,
                    r / max(lo_n + (hi_n - lo_n) * (*noise)(0,
                                                            select(shifted, whole / (2.0f * PI),
                                                                   sector_u(field, m, e)),
@@ -650,7 +658,8 @@ inline Expr element_value(const Field &field, Expr dx, Expr dy, Expr c, Expr e,
 // element_value's three channels at once (Lens Flare): what does not depend on the channel
 // (the frame, the radius, the sectors, the noises, the rays) once, the channels' parts (the
 // profile, the image (image(c), or none), the gain) each, with the same operations. `only`: the
-// elements' kind (GLARE_KIND) when they all have it, their value alone computed (the same);
+// elements' kind (GLARE_KIND) when they all have it, their value alone computed (the same;
+// GLARE_BARE_STOPS: stops without the options ElementFrame::pick tests, those left out);
 // -1: any kind, every kind's value computed for the one kept. `tables`: the rays' lines and the
 // frames' constants from tables (else computed here).
 inline std::vector<Expr> element_values(const Field &field, Expr dx, Expr dy, Expr e,
@@ -659,12 +668,18 @@ inline std::vector<Expr> element_values(const Field &field, Expr dx, Expr dy, Ex
                                         int only = -1, const Tables *tables = nullptr) {
     auto f = [&](int i) { return field(i, e); };
     Expr kind = f(GLARE_KIND);
-    const ElementFrame m = element_frame(field, dx, dy, e, tables);
+    const bool bare = only == GLARE_BARE_STOPS;
+    if (bare)
+        only = GLARE_STOPS;
+    const ElementFrame m = element_frame(field, dx, dy, e, tables, bare);
     Expr falloff = falloff_value(field, m, e);
     Expr r = stops_radius(field, m, e, noise);
     Expr u, v;
-    Expr window = sector_window(field, m, e, u, v);
-    Expr waves = sector_waves(field, e, u, v);
+    // (a sector of a whole turn without softness: 1, as sector_window's; no waves: 1, as
+    // sector_waves')
+    Expr whole = f(GLARE_WIDTH) >= 2.0f * PI - 1e-5f && f(GLARE_SOFTNESS) == 0.0f;
+    Expr window = m.pick(f(GLARE_SECTOR) != 0.0f && !whole, sector_window(field, m, e, u, v), 1.0f);
+    Expr waves = m.pick(f(GLARE_WAVE) != 0.0f, sector_waves(field, e, u, v), 1.0f);
     Expr nb, nv, mode, both;
     if (noise) {
         Expr turn = m.th - PI;
@@ -679,7 +694,7 @@ inline std::vector<Expr> element_values(const Field &field, Expr dx, Expr dy, Ex
     std::vector<Expr> values;
     for (int c = 0; c < 3; ++c) {
         Expr col = profile ? (*profile)(r, c, e) : stops_profile(field, r, c, e);
-        Expr shape = col * select(f(GLARE_SECTOR) != 0.0f, window, 1.0f) * f(GLARE_BOOST);
+        Expr shape = col * window * f(GLARE_BOOST);
         Expr gradient = shape * waves;
         if (noise)
             gradient = select(f(GLARE_WAVE_BLUR) != 0.0f, shape * nv, nb == 0.0f, gradient,

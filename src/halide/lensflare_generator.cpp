@@ -142,9 +142,9 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
     // every row whose GLARE_NOISE_SLOT names one
     Input<Buffer<float, 2>> noise_rows{"noise_rows"};
     // The rows drawn, in lists by how (glare_layout.h GLARE_DRAW_*), each in parts by kind
-    // (GLARE_KIND), one after the other from row 0: how many in each part (GLARE_DRAW_LISTS x
-    // GLARE_KINDS: parts_0, parts_1, ...)
-    Input<int[GLARE_DRAW_LISTS * GLARE_KINDS]> parts{"parts"};
+    // (GLARE_KIND, and GLARE_BARE_STOPS), one after the other from row 0: how many in each part
+    // (GLARE_DRAW_LISTS x GLARE_PARTS: parts_0, parts_1, ...)
+    Input<int[GLARE_DRAW_LISTS * GLARE_PARTS]> parts{"parts"};
     Input<Buffer<float, 2>> texels{"texels"}; // the images' (glare_layout.h GLARE_TEXEL_ROW)
     // The reference's measured draws for the angular noises (lensflare_noise_layout.h's
     // MS_NOISE_WORDS words, src/effects/lensflare_noise_draws.c), one row
@@ -231,7 +231,7 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
         // Each kind apart: its value alone (ms_glare::element_values's `only`).
         std::vector<Func> element, shadowed, special, noisy;
         Expr atmo = select(field(GLARE_ATMOSPHERE, e) != 0.0f, atmosphere(x, y), 1.0f);
-        for (int kind = 0; kind < GLARE_KINDS; ++kind) {
+        for (int kind = 0; kind < GLARE_PARTS; ++kind) {
             const std::string name = std::to_string(kind);
             element.emplace_back("element_" + name);
             shadowed.emplace_back("shadowed_" + name);
@@ -348,7 +348,7 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
                           field(GLARE_TN_Z, e), field(GLARE_TN_PERSIST, e), 6);
         Expr texture_noise =
             1.0f + sum(max(1.0f + field(GLARE_TN_AMP, e) * tn, 0.0f) - 1.0f + 0.0f * tn_on);
-        for (int kind = 0; kind < GLARE_KINDS; ++kind) {
+        for (int kind = 0; kind < GLARE_PARTS; ++kind) {
             const std::vector<Expr> values = ms_glare::element_values(
                 field, dx, dy, e, &angular, image, &lookup, &streaks, kind, &tables);
             std::vector<Expr> lit;
@@ -378,8 +378,8 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
                                                               &noisy};
         Expr first = 0;
         for (int l = 0; l < GLARE_DRAW_LISTS; ++l)
-            for (int kind = 0; kind < GLARE_KINDS; ++kind) {
-                Expr size = parts[l * GLARE_KINDS + kind];
+            for (int kind = 0; kind < GLARE_PARTS; ++kind) {
+                Expr size = parts[l * GLARE_PARTS + kind];
                 RDom r = list(first, size, "part_" + std::to_string(l) + "_" + std::to_string(kind));
                 Func f = (*by_list[l])[kind];
                 sum_of(x, y) = Tuple(sum_of(x, y)[0] + f(x, y, r)[0],

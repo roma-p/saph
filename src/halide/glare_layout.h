@@ -21,11 +21,15 @@ enum {
     GLARE_RAYS = 2,    // ray lines through the centre
     GLARE_IMAGE = 3,   // Lens Flare's texture: its image alone (GLARE_TEX_*)
     GLARE_KINDS = 4,
+    // (Lens Flare's draw) stops without shift_edge, stretch_distort, limacon, radius waves, waves,
+    // radius noise, or a sector short of a whole turn or soft: none of those computed
+    GLARE_BARE_STOPS = GLARE_KINDS,
+    GLARE_PARTS = GLARE_KINDS + 1, // a list's parts: one per kind, and the bare stops
 };
 
 // Lens Flare: how a row is drawn (ms_lensflare_draw sums each list apart: the shadow costs
 // another element's value, the noises and images their own work); each list in parts by
-// kind (GLARE_KIND), each part with its kind's work alone.
+// kind (GLARE_KIND, and GLARE_BARE_STOPS), each part with its kind's work alone.
 enum {
     GLARE_DRAW_PLAIN = 0,
     GLARE_DRAW_SHADOWED = 1,         // masked by its shadow
