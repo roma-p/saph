@@ -357,6 +357,7 @@ typedef struct {
     MsImage *source, *occluder, *rows, *noise_rows, *texels, *draws, *visible, *flare, *glowed,
         *output;
     int from, invert, count, noise_count, blur, combine, tint;
+    int lines; // the most lines of the rays rows (ms_lensflare_draw's loop over them)
     // the rows drawn, by how (GLARE_DRAW_*) and kind (GLARE_KIND, GLARE_BARE_STOPS): part
     // l x GLARE_PARTS + k's size
     int parts[GLARE_DRAW_LISTS * GLARE_PARTS];
@@ -399,13 +400,14 @@ static int run_occlusion(MsApi api, void *user) {
 static int run(MsApi api, void *user) {
     const Job *j = user;
     enum { PARTS = GLARE_DRAW_LISTS * GLARE_PARTS };
-    MsArg args[17 + PARTS] = {MS_IMAGE("rows", j->rows),
+    MsArg args[18 + PARTS] = {MS_IMAGE("rows", j->rows),
                               MS_IMAGE("noise_rows", j->noise_rows),
                               MS_IMAGE("texels", j->texels),
                               MS_IMAGE("noise_draws", j->draws),
                               MS_IMAGE("visible", j->visible),
                               MS_INT("count", j->count > 0 ? j->count : 1),
                               MS_INT("samples", profile_samples(j->count)),
+                              MS_INT("lines", j->lines),
                               MS_FLOAT("amp", j->atmosphere.amp),
                               MS_FLOAT("freq", j->atmosphere.freq),
                               MS_FLOAT("persistence", j->atmosphere.persistence),
@@ -418,7 +420,7 @@ static int run(MsApi api, void *user) {
                               MS_IMAGE("flare", j->flare)};
     // (the parts' sizes: the kernel's parts_0, parts_1, ...)
     char part_names[PARTS][12];
-    int count = 17;
+    int count = 18;
     for (int p = 0; p < PARTS; ++p) {
         snprintf(part_names[p], sizeof part_names[p], "parts_%d", p);
         args[count++] = MS_INT(part_names[p], j->parts[p]);
@@ -436,8 +438,10 @@ static int run(MsApi api, void *user) {
                       MS_FLOAT("gain_b", j->glow_gain[2]), MS_IMAGE("output", j->glowed));
     if (status != 0)
         return status;
+    const int blurred = j->blur > 0 || j->blur_frac > 0.0f;
     return MS_KERNEL(
-        MS_K_LENSFLARE_FINISH, api, MS_IMAGE("flare", j->glowed ? j->glowed : j->flare),
+        blurred ? MS_K_LENSFLARE_FINISH : MS_K_LENSFLARE_FINISH_SHARP, api,
+        MS_IMAGE("flare", j->glowed ? j->glowed : j->flare),
         MS_IMAGE("source", j->source), MS_FLOAT("gain_r", j->gain[0]),
         MS_FLOAT("gain_g", j->gain[1]), MS_FLOAT("gain_b", j->gain[2]), MS_FLOAT("hue", j->hue),
         MS_FLOAT("saturation", j->saturation), MS_INT("blur", j->blur),
@@ -833,12 +837,15 @@ static float *lens_texels(const MsRender *r, const MsJson *nodes, MsLensTextures
 }
 
 // Whether row `row` is bare stops (GLARE_BARE_STOPS: as the kernel leaves out, none of the
-// options it tests).
+// options it tests, in Lens Flare's turned frame; a roundness at most 1, for their reach,
+// bare_reach).
 static int bare_stops(const float *row) {
     const float whole_turn = 2.0f * 3.14159265358979f - 1e-5f;
-    return row[GLARE_KIND] == GLARE_STOPS && row[GLARE_SHIFT_EDGE] == 0 &&
+    return row[GLARE_KIND] == GLARE_STOPS && row[GLARE_TURNED_FRAME] == 1 &&
+           row[GLARE_SHIFT_EDGE] == 0 &&
            row[GLARE_DISTORT] == 0 && row[GLARE_LIMACON] == 0 && row[GLARE_RW_MIN] == 1 &&
            row[GLARE_RW_MAX] == 1 && row[GLARE_WAVE] == 0 && row[GLARE_RN_OCTAVES] <= 0 &&
+           row[GLARE_ROUNDNESS] <= 1 &&
            (row[GLARE_SECTOR] == 0 || (row[GLARE_WIDTH] >= whole_turn && row[GLARE_SOFTNESS] == 0));
 }
 
@@ -1044,6 +1051,11 @@ static int render(const MsRender *r) {
     } else {
         j.noise_count = share_noises(rows, j.count, noise_rows);
         texels = lens_texels(r, nodes, &textures, &texel_rows);
+        j.lines = 1;
+        for (int e = 0; e < j.count; ++e)
+            if (rows[e][GLARE_KIND] == GLARE_RAYS && rows[e][GLARE_LINES] > (float)j.lines)
+                j.lines = rows[e][GLARE_LINES] < GLARE_MAX_LINES ? (int)ceilf(rows[e][GLARE_LINES])
+                                                                 : GLARE_MAX_LINES;
         if (texels && !sort_rows(rows, j.count, j.parts))
             ms_out_of_memory(r);
         else if (texels)

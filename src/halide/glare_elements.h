@@ -73,6 +73,7 @@ struct PolarNoises {
     Var i{"i"}, e{"e"}, which{"which"};
     Func raw{"raw"}, thresholded{"thresholded"}, noises{"noises"}, draws{"draws"}, index{"index"};
     Func sums{"noise_sums"}, boxed{"noise_boxed"}, sums2{"noise_sums2"};
+    Func map{"angular_map"}; // (Lens Flare) what is averaged: the noise, or the waves with it
     Angular angular;
 };
 
@@ -172,7 +173,7 @@ inline void polar_noises(PolarNoises &p, const Field &nf, std::function<Expr(Exp
             around(GLARE_NB_CELLS, GLARE_NB_SEED, GLARE_NB_OCTAVES, GLARE_NB_FLAT, 0.5f, 7.7f));
     }
     p.thresholded(i, e) = threshold(p.raw(i, e, 1), nf(GLARE_NB_WIDTH, e), nf(GLARE_NB_SOFT, e));
-    Func map("angular_map");
+    Func map = p.map;
     if (lens) {
         // (GLARE_WAVE_BLUR: the waves at the place, with the noise as GLARE_WAVE_NOISE says,
         // averaged below as the noise alone otherwise; the element then x this map alone)
@@ -250,10 +251,11 @@ inline std::vector<Expr> frame_constants(const Field &field, Expr e) {
 
 // ray_line's value k for line j of element e, frame_constants' value k for element e, read
 // from tables (Lens Flare, lensflare_generator.cpp): the same, once a render, not at each
-// pixel.
+// pixel; most_lines: the most lines of the rows (GLARE_MAX_LINES at most), the rays' loop's.
 struct Tables {
     std::function<Expr(int, Expr, Expr)> lines;
     std::function<Expr(int, Expr)> frame;
+    Expr most_lines;
 };
 
 // Element e's frame at offset (dx, dy) (pixels, y up) from its centre: the offset scaled,
@@ -274,7 +276,8 @@ struct ElementFrame {
 };
 
 inline ElementFrame element_frame(const Field &field, Expr dx, Expr dy, Expr e,
-                                  const Tables *tables = nullptr, bool bare = false) {
+                                  const Tables *tables = nullptr, bool bare = false,
+                                  int only = -1) {
     auto f = [&](int i) { return field(i, e); };
     std::vector<Expr> computed;
     if (!tables)
@@ -301,7 +304,8 @@ inline ElementFrame element_frame(const Field &field, Expr dx, Expr dy, Expr e,
     m.sx = dx / f(GLARE_SCALE_X), m.sy = dy / f(GLARE_SCALE_Y);
     // (Lens Flare: scaled by rel_width, rel_height in the screen's frame (q), then turned by
     // its rotation and stretched in that frame)
-    m.turned = f(GLARE_TURNED_FRAME) == 1.0f;
+    // (bare stops: always, ms_lensflare.c bare_stops)
+    m.turned = bare ? Expr(true) : f(GLARE_TURNED_FRAME) == 1.0f;
     m.cr = constant(FRAME_ROT_C), m.sr = constant(FRAME_ROT_S);
     m.qx = dx / max(f(GLARE_REL_X), 1e-6f), m.qy = dy / max(f(GLARE_REL_Y), 1e-6f);
     // (its shape's turn: GLARE_UNTURN less, its angles' the whole of it)
@@ -358,8 +362,12 @@ inline ElementFrame element_frame(const Field &field, Expr dx, Expr dy, Expr e,
         m.th = m.pick(s_e != 0.0f, around, m.th);
     }
     m.side = constant(FRAME_SIDE);
-    m.clip_r = select(m.turned, select(kind == GLARE_RAYS, sqrt(m.qx * m.qx + m.qy * m.qy), m.r0),
-                      sqrt(dx * dx + dy * dy) / f(GLARE_CLIP_SCALE));
+    // (only: the elements' kind when they all have it, element_values')
+    Expr q_r = sqrt(m.qx * m.qx + m.qy * m.qy);
+    Expr turned_clip = only == GLARE_RAYS ? q_r
+                       : only >= 0        ? m.r0
+                                          : select(kind == GLARE_RAYS, q_r, m.r0);
+    m.clip_r = select(m.turned, turned_clip, sqrt(dx * dx + dy * dy) / f(GLARE_CLIP_SCALE));
     return m;
 }
 
@@ -593,7 +601,7 @@ inline Expr rays_value(const Field &field, const ElementFrame &m, Expr dx, Expr 
                        const Streaks *streaks = nullptr, const Tables *tables = nullptr) {
     auto f = [&](int i) { return field(i, e); };
     Expr w = f(GLARE_RAY_WIDTH);
-    RDom j(0, GLARE_MAX_LINES, "j");
+    RDom j(0, tables ? tables->most_lines : Expr(GLARE_MAX_LINES), "j");
     j.where(cast<float>(j) < f(GLARE_LINES));
     std::vector<Expr> computed;
     if (!tables)
@@ -671,7 +679,7 @@ inline std::vector<Expr> element_values(const Field &field, Expr dx, Expr dy, Ex
     const bool bare = only == GLARE_BARE_STOPS;
     if (bare)
         only = GLARE_STOPS;
-    const ElementFrame m = element_frame(field, dx, dy, e, tables, bare);
+    const ElementFrame m = element_frame(field, dx, dy, e, tables, bare, only);
     Expr falloff = falloff_value(field, m, e);
     Expr r = stops_radius(field, m, e, noise);
     Expr u, v;
@@ -731,6 +739,17 @@ inline Expr element_reach(const Field &field, Expr e) {
     rel *= 1.0f + abs(field(GLARE_SHIFT_EDGE, e)); // (its shift_edge's off-centre circles)
     return field(GLARE_R, e) * 1.6f * max(field(GLARE_SCALE_X, e), field(GLARE_SCALE_Y, e)) * rel +
            4.0f * field(GLARE_SIGMA, e) + 4.0f;
+}
+
+// How far bare stops (GLARE_BARE_STOPS; Lens Flare) reach (pixels): their profile's end
+// (profile_end), stretched, without element_reach's room for the options. Their radius r0 is the
+// offset over the stretch, at least; a regular polygon's radius at least r0 (roundness at most 1),
+// an irregular one's not always: element_reach for those. At most element_reach.
+inline Expr bare_reach(const Field &field, Expr e) {
+    Expr rel = max(max(field(GLARE_REL_X, e), field(GLARE_REL_Y, e)), 1.0f);
+    Expr reach = profile_end(field, e) * max(field(GLARE_SCALE_X, e), field(GLARE_SCALE_Y, e)) * rel;
+    return select(field(GLARE_IRREGULAR, e) != 0.0f, element_reach(field, e),
+                  min(reach, element_reach(field, e)));
 }
 
 } // namespace ms_glare

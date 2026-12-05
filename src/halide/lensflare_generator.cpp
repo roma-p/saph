@@ -153,6 +153,8 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
     // The rows in use (the lists, then the shadows' rows), and the samples of each one's
     // profile in the table
     Input<int> count{"count"}, samples{"samples"};
+    // The most lines of the rays rows (GLARE_MAX_LINES at most, at least 1)
+    Input<int> lines{"lines"};
     // The Atmosphere: 1 + amp x a noise (fbm of `octaves`, frequency `freq` per pixel,
     // `persistence`, at time `z`), at least 0
     Input<float> amp{"amp"}, freq{"freq"}, persistence{"persistence"}, z{"z"};
@@ -203,6 +205,7 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
             return ray_table(k, clamp(j, 0, GLARE_MAX_LINES - 1), clamp(el, 0, count - 1));
         };
         tables.frame = [&](int k, Expr el) { return frame_table(k, clamp(el, 0, count - 1)); };
+        tables.most_lines = clamp(lines, 1, GLARE_MAX_LINES);
         // Occlusion Scale Brightness and Widths: each element brighter and wider as the
         // flare is hidden (w = 2 x the hidden part, at most 1), as much as it responds to
         // the triggers.
@@ -376,11 +379,19 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
         // shadow costs another element's value, the noise its octaves).
         Func sum_of("sum_of");
         // Each part's rows, where they reach.
-        auto list = [&](Expr first, Expr size, const std::string &name) {
+        // (each row's centre and reach in a table, once a row, not at each pixel: REACH_*)
+        enum { REACH_X, REACH_Y, REACH_ANY, REACH_BARE, REACH_FIELDS };
+        Func reach_table("reach_table");
+        reach_table(rk, e) =
+            mux(rk, {field(GLARE_POS_X, e), field(GLARE_POS_Y, e),
+                     ms_glare::element_reach(field, e) * max(wider(e), 1.0f),
+                     ms_glare::bare_reach(field, e) * max(wider(e), 1.0f)});
+        auto list = [&](Expr first, Expr size, int kind, const std::string &name) {
             RDom r(first, size, name);
-            Expr ex = cast<float>(x) + 0.5f - field(GLARE_POS_X, r);
-            Expr ey = cast<float>(y) + 0.5f - field(GLARE_POS_Y, r);
-            Expr reach = ms_glare::element_reach(field, r) * max(wider(r), 1.0f);
+            auto at = [&](int k) { return reach_table(k, clamp(r, 0, count - 1)); };
+            Expr ex = cast<float>(x) + 0.5f - at(REACH_X);
+            Expr ey = cast<float>(y) + 0.5f - at(REACH_Y);
+            Expr reach = at(kind == GLARE_BARE_STOPS ? REACH_BARE : REACH_ANY);
             r.where(ex * ex + ey * ey <= reach * reach);
             return r;
         };
@@ -392,7 +403,7 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
         for (int l = 0; l < GLARE_DRAW_LISTS; ++l)
             for (int kind = 0; kind < GLARE_PARTS; ++kind) {
                 Expr size = parts[l * GLARE_PARTS + kind];
-                RDom r = list(first, size, "part_" + std::to_string(l) + "_" + std::to_string(kind));
+                RDom r = list(first, size, kind, "part_" + std::to_string(l) + "_" + std::to_string(kind));
                 Func f = (*by_list[l])[kind];
                 sum_of(x, y) = Tuple(sum_of(x, y)[0] + f(x, y, r)[0],
                                      sum_of(x, y)[1] + f(x, y, r)[1],
@@ -423,8 +434,11 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
             .reorder(rk, line, e)
             .unroll(rk);
         frame_table.compute_root().bound(rk, 0, ms_glare::FRAME_FIELDS).unroll(rk);
+        reach_table.compute_root().bound(rk, 0, REACH_FIELDS).unroll(rk);
         noises.compute_root().bound(i, 0, ANGLES).bound(e, 0, noise_slots).bound(which, 0, 2);
         thresholded.compute_root().bound(i, 0, ANGLES).bound(e, 0, noise_slots);
+        // (computed before the running sums: their loop, one place at a time, reads it)
+        pn.map.compute_root().bound(i, 0, ANGLES).bound(e, 0, noise_slots);
         pn.sums.compute_root().bound(i, 0, ANGLES + 1).bound(e, 0, noise_slots);
         pn.boxed.compute_root().bound(i, 0, ANGLES).bound(e, 0, noise_slots);
         pn.sums2.compute_root().bound(i, 0, ANGLES + 1).bound(e, 0, noise_slots);
@@ -442,20 +456,24 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
             ray_table.gpu_tile(line, lo, li, GLARE_MAX_LINES).gpu_blocks(e);
             Var fo("fo"), fi("fi");
             frame_table.gpu_tile(e, fo, fi, 64, TailStrategy::GuardWithIf);
+            reach_table.gpu_tile(e, fo, fi, 64, TailStrategy::GuardWithIf);
             thresholded.gpu_tile(i, io, ii, 64).gpu_blocks(e);
+            pn.map.gpu_tile(i, io, ii, 64).gpu_blocks(e);
             // (the running sums: a thread per noise slot)
             Var eo("eo"), ei("ei");
             pn.sums.gpu_tile(i, io, ii, 64).gpu_blocks(e);
             pn.sums.update()
                 .split(e, eo, ei, 32, TailStrategy::GuardWithIf)
                 .gpu_blocks(eo)
-                .gpu_threads(ei);
+                .gpu_threads(ei)
+                .unroll(RVar("noise_place$x"), 16);
             pn.boxed.gpu_tile(i, io, ii, 64).gpu_blocks(e);
             pn.sums2.gpu_tile(i, io, ii, 64).gpu_blocks(e);
             pn.sums2.update()
                 .split(e, eo, ei, 32, TailStrategy::GuardWithIf)
                 .gpu_blocks(eo)
-                .gpu_threads(ei);
+                .gpu_threads(ei)
+                .unroll(RVar("noise_place2$x"), 16);
             Var so("so"), sj("sj");
             streak_table.gpu_tile(si, so, sj, 64).gpu_blocks(e);
         } else {
@@ -464,7 +482,9 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
             profile.parallel(e).vectorize(k, 8);
             ray_table.parallel(e).vectorize(line, 8);
             frame_table.vectorize(e, 8);
+            reach_table.vectorize(e, 8);
             thresholded.parallel(e).vectorize(i, 8);
+            pn.map.parallel(e).vectorize(i, 8);
             pn.sums.vectorize(i, 8);
             pn.sums.update().parallel(e);
             pn.boxed.parallel(e).vectorize(i, 8);
@@ -874,6 +894,7 @@ class LensFlareTexture : public Generator<LensFlareTexture> {
 
 class LensFlareFinish : public Generator<LensFlareFinish> {
   public:
+    GeneratorParam<bool> blurred{"blurred", true}; // Blur Flare (else none: blur, blur_frac unused)
     Input<Buffer<float, 3>> flare{"flare"};
     Input<Buffer<float, 3>> source{"source"};
     Input<float> gain_r{"gain_r"}, gain_g{"gain_g"}, gain_b{"gain_b"}; // Brightness x Color
@@ -904,10 +925,12 @@ class LensFlareFinish : public Generator<LensFlareFinish> {
         Expr l = luma(hued(x, y, 0), hued(x, y, 1), hued(x, y, 2));
         turned(x, y, c) = select(c < 3, l + (hued(x, y, c) - l) * saturation, 0.0f);
         std::vector<ms_blur::Box> boxes;
-        Func blurred = ms_blur::blur3_subpixel(turned, blur, blur_frac, Expr(0), source.width(),
-                                               source.height(), gpu, "fblur", boxes);
         Func f("f");
-        f(x, y, c) = blurred(x, y, c);
+        if (blurred)
+            f(x, y, c) = ms_blur::blur3_subpixel(turned, blur, blur_frac, Expr(0), source.width(),
+                                                 source.height(), gpu, "fblur", boxes)(x, y, c);
+        else
+            f(x, y, c) = turned(x, y, c);
         // Screen: s + f (1 - s); Add: s + f; Flare Only: f, alpha 0. Tint Bg Whites: the
         // background tinted by the flare's colour, s x (f - its luma).
         Expr s = source(x, y, c) * bg, a = source(x, y, 3);
@@ -925,7 +948,8 @@ class LensFlareFinish : public Generator<LensFlareFinish> {
         ms::interleaved(output);
         ms_blur::schedule(boxes, gpu, 4);
         for (Func fn : {turned, f})
-            ms::schedule_float4(fn.compute_root(), gpu, 32, 8);
+            if (blurred || fn.name() == turned.name())
+                ms::schedule_float4(fn.compute_root(), gpu, 32, 8);
         ms::schedule_float4(output, gpu, 32, 8);
     }
 };

@@ -233,6 +233,8 @@ endforeach()
 foreach(name lensflare_occlusion lensflare_draw lensflare_glow lensflare_finish)
   ms_kernel(${name} GENERATOR ms_${name} CPU GPU)
 endforeach()
+# (the finish without Blur Flare)
+ms_kernel(lensflare_finish_sharp GENERATOR ms_lensflare_finish PARAMS blurred=false CPU GPU)
 # (its own textures, generated on the CPU before the rest)
 ms_kernel(lensflare_texture GENERATOR ms_lensflare_texture CPU)
 # The effects that convolve by FFT (src/effects/fft.c): one stage of a transform.
