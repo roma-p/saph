@@ -417,14 +417,12 @@ static int run(MsApi api, void *user) {
                               MS_FLOAT("tex_saturation", j->tex_saturation),
                               MS_IMAGE("flare", j->flare)};
     // (the parts' sizes: the kernel's parts_0, parts_1, ...)
-    static const char *const part_names[PARTS] = {"parts_0",  "parts_1",  "parts_2",  "parts_3",
-                                                  "parts_4",  "parts_5",  "parts_6",  "parts_7",
-                                                  "parts_8",  "parts_9",  "parts_10", "parts_11",
-                                                  "parts_12", "parts_13", "parts_14", "parts_15",
-                                                  "parts_16", "parts_17", "parts_18", "parts_19"};
+    char part_names[PARTS][12];
     int count = 17;
-    for (int p = 0; p < PARTS; ++p)
+    for (int p = 0; p < PARTS; ++p) {
+        snprintf(part_names[p], sizeof part_names[p], "parts_%d", p);
         args[count++] = MS_INT(part_names[p], j->parts[p]);
+    }
     int status = ms_kernel(MS_K_LENSFLARE_DRAW, api, args, count);
     if (status == 0 && j->glowed)
         status =
@@ -865,8 +863,13 @@ static int sort_rows(float (*rows)[GLARE_FIELDS], int count,
                                 rows[e][GLARE_TEX] != 0 || rows[e][GLARE_TN_AMP] != 0 ||
                                 rows[e][GLARE_STREAK_AMP] != 0 || rows[e][GLARE_IRREGULAR] != 0 ||
                                 rows[e][GLARE_WAVE_BLUR] != 0;
-            const int list =
-                (special ? GLARE_DRAW_SPECIAL : GLARE_DRAW_PLAIN) + (rows[e][GLARE_SHADOW_ROW] > 0);
+            // (masked by its shadow: bare stops apart, GLARE_DRAW_*BARE_SHADOWED)
+            const int shadow = (int)rows[e][GLARE_SHADOW_ROW];
+            const int bare_shadow = shadow > 0 && shadow <= count && bare_stops(rows[shadow - 1]);
+            const int masked = shadow <= 0  ? 0
+                               : bare_shadow ? GLARE_DRAW_BARE_SHADOWED
+                                             : GLARE_DRAW_SHADOWED;
+            const int list = (special ? GLARE_DRAW_SPECIAL : GLARE_DRAW_PLAIN) + masked;
             const int kind = (int)rows[e][GLARE_KIND];
             const int in = !drawn || kind < 0 || kind >= GLARE_KINDS
                                ? GLARE_DRAW_LISTS * GLARE_PARTS

@@ -218,25 +218,31 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
         Expr shadow_row = cast<int>(field(GLARE_SHADOW_ROW, e)) - 1;
         Expr sx = cast<float>(x) + 0.5f - field(GLARE_POS_X, shadow_row);
         Expr sy = cast<float>(y) + 0.5f - field(GLARE_POS_Y, shadow_row);
-        // (the three channels at once: what they share computed once, ms_glare::element_values)
-        const std::vector<Expr> shadows =
-            ms_glare::element_values(field, sx, sy, shadow_row, nullptr, nullptr, &lookup, nullptr,
-                                     -1, &tables);
-        std::vector<Expr> mask;
-        for (const Expr &value : shadows) {
-            Expr shadow = clamp(value, 0.0f, 1.0f);
-            shadow = select(field(GLARE_SHADOW_INVERT, e) != 0.0f, 1.0f - shadow, shadow);
-            mask.push_back(1.0f - field(GLARE_SHADOW_OPACITY, e) * (1.0f - shadow));
-        }
+        // (the three channels at once: what they share computed once, ms_glare::element_values;
+        // any shadow, or bare stops (GLARE_DRAW_*BARE_SHADOWED))
+        auto masks = [&](int only) {
+            const std::vector<Expr> shadows = ms_glare::element_values(
+                field, sx, sy, shadow_row, nullptr, nullptr, &lookup, nullptr, only, &tables);
+            std::vector<Expr> mask;
+            for (const Expr &value : shadows) {
+                Expr shadow = clamp(value, 0.0f, 1.0f);
+                shadow = select(field(GLARE_SHADOW_INVERT, e) != 0.0f, 1.0f - shadow, shadow);
+                mask.push_back(1.0f - field(GLARE_SHADOW_OPACITY, e) * (1.0f - shadow));
+            }
+            return mask;
+        };
+        const std::vector<Expr> mask = masks(-1), bare_mask = masks(GLARE_BARE_STOPS);
         // Each kind apart: its value alone (ms_glare::element_values's `only`).
-        std::vector<Func> element, shadowed, special, noisy;
+        std::vector<Func> element, shadowed, bare_shadowed, special, noisy, bare_noisy;
         Expr atmo = select(field(GLARE_ATMOSPHERE, e) != 0.0f, atmosphere(x, y), 1.0f);
         for (int kind = 0; kind < GLARE_PARTS; ++kind) {
             const std::string name = std::to_string(kind);
             element.emplace_back("element_" + name);
             shadowed.emplace_back("shadowed_" + name);
+            bare_shadowed.emplace_back("bare_shadowed_" + name);
             special.emplace_back("special_" + name);
             noisy.emplace_back("noisy_" + name);
+            bare_noisy.emplace_back("bare_noisy_" + name);
             const std::vector<Expr> values = ms_glare::element_values(
                 field, dx, dy, e, nullptr, nullptr, &lookup, nullptr, kind, &tables);
             element[kind](x, y, e) = Tuple(values[0] * atmo * brighter,
@@ -245,6 +251,9 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
             shadowed[kind](x, y, e) = Tuple(element[kind](x, y, e)[0] * mask[0],
                                             element[kind](x, y, e)[1] * mask[1],
                                             element[kind](x, y, e)[2] * mask[2]);
+            bare_shadowed[kind](x, y, e) = Tuple(element[kind](x, y, e)[0] * bare_mask[0],
+                                                 element[kind](x, y, e)[1] * bare_mask[1],
+                                                 element[kind](x, y, e)[2] * bare_mask[2]);
         }
         // The noises around each noisy element (glare_elements.h), one slot per noise row.
         ms_glare::PolarNoises pn;
@@ -358,6 +367,9 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
             noisy[kind](x, y, e) = Tuple(special[kind](x, y, e)[0] * mask[0],
                                          special[kind](x, y, e)[1] * mask[1],
                                          special[kind](x, y, e)[2] * mask[2]);
+            bare_noisy[kind](x, y, e) = Tuple(special[kind](x, y, e)[0] * bare_mask[0],
+                                              special[kind](x, y, e)[1] * bare_mask[1],
+                                              special[kind](x, y, e)[2] * bare_mask[2]);
         }
         // The sum of the elements, each where it reaches (none of size 0, no shadow's row):
         // those without a shadow, those with one, those with a radius noise (apart: the
@@ -374,8 +386,8 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
         };
         // (the three channels: a Tuple)
         sum_of(x, y) = Tuple(0.0f, 0.0f, 0.0f);
-        const std::vector<Func> *by_list[GLARE_DRAW_LISTS] = {&element, &shadowed, &special,
-                                                              &noisy};
+        const std::vector<Func> *by_list[GLARE_DRAW_LISTS] = {
+            &element, &shadowed, &bare_shadowed, &special, &noisy, &bare_noisy};
         Expr first = 0;
         for (int l = 0; l < GLARE_DRAW_LISTS; ++l)
             for (int kind = 0; kind < GLARE_PARTS; ++kind) {

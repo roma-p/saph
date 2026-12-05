@@ -32,10 +32,12 @@ enum {
 // kind (GLARE_KIND, and GLARE_BARE_STOPS), each part with its kind's work alone.
 enum {
     GLARE_DRAW_PLAIN = 0,
-    GLARE_DRAW_SHADOWED = 1,         // masked by its shadow
-    GLARE_DRAW_SPECIAL = 2,          // with noises or an image
-    GLARE_DRAW_SPECIAL_SHADOWED = 3, // both
-    GLARE_DRAW_LISTS = 4,
+    GLARE_DRAW_SHADOWED = 1,              // masked by its shadow
+    GLARE_DRAW_BARE_SHADOWED = 2,         // masked by its shadow, bare stops (GLARE_BARE_STOPS)
+    GLARE_DRAW_SPECIAL = 3,               // with noises or an image
+    GLARE_DRAW_SPECIAL_SHADOWED = 4,      // both
+    GLARE_DRAW_SPECIAL_BARE_SHADOWED = 5, // both, its shadow bare stops
+    GLARE_DRAW_LISTS = 6,
 };
 
 // Lens Flare's generated textures (an element's "image": {"generate": ...}).
