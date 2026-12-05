@@ -21,27 +21,30 @@ enum {
     GLARE_RAYS = 2,    // ray lines through the centre
     GLARE_IMAGE = 3,   // Lens Flare's texture: its image alone (GLARE_TEX_*)
     GLARE_KINDS = 4,
-    // (Lens Flare's draw) stops without shift_edge, stretch_distort, limacon, radius waves, waves,
-    // or a sector short of a whole turn or soft: none of those computed (a radius noise that
-    // only shrinks them, kept)
-    GLARE_BARE_STOPS = GLARE_KINDS,
-    // (Lens Flare's draw) bare stops but for their sector, short of a whole turn or soft
-    GLARE_SECTOR_STOPS = GLARE_KINDS + 1,
-    // (Lens Flare's draw) rays in Lens Flare's turned frame without shift_edge
-    GLARE_BARE_RAYS = GLARE_KINDS + 2,
-    GLARE_PARTS = GLARE_KINDS + 3, // a list's parts: one per kind, the bare and sector stops,
-                                   // the bare rays
+};
+
+// Lens Flare's draw: each list (GLARE_DRAW_*) in parts, one per kind (GLARE_KIND: 0 to
+// GLARE_KINDS - 1), then the kinds drawn with less work, the rows' options allowing
+// (ms_lensflare.c row_part):
+enum {
+    // stops without shift_edge, stretch_distort, limacon, radius waves, waves, or a sector short
+    // of a whole turn or soft: none of those computed (a radius noise that only shrinks them,
+    // kept)
+    GLARE_PART_BARE_STOPS = GLARE_KINDS,
+    GLARE_PART_SECTOR_STOPS, // the same with their sector
+    GLARE_PART_BARE_RAYS,    // rays in Lens Flare's turned frame without shift_edge
+    GLARE_PARTS,             // a list's parts
 };
 
 // Lens Flare: how a row is drawn (ms_lensflare_draw sums each list apart: the shadow costs
-// another element's value, the noises and images their own work); each list in parts by
-// kind (GLARE_KIND, and GLARE_BARE_STOPS), each part with its kind's work alone.
+// another element's value, the noises and images their own work), each list in parts
+// (GLARE_PART_*): plain or special, without a shadow, masked by any or by bare stops.
 enum {
     GLARE_DRAW_PLAIN = 0,
-    GLARE_DRAW_SHADOWED = 1,              // masked by its shadow
-    GLARE_DRAW_BARE_SHADOWED = 2,         // masked by its shadow, bare stops (GLARE_BARE_STOPS)
-    GLARE_DRAW_SPECIAL = 3,               // with noises or an image
-    GLARE_DRAW_SPECIAL_SHADOWED = 4,      // both
+    GLARE_DRAW_SHADOWED = 1,         // masked by its shadow
+    GLARE_DRAW_BARE_SHADOWED = 2,    // masked by its shadow, bare stops (GLARE_PART_BARE_STOPS)
+    GLARE_DRAW_SPECIAL = 3,          // with noises or an image
+    GLARE_DRAW_SPECIAL_SHADOWED = 4, // both
     GLARE_DRAW_SPECIAL_BARE_SHADOWED = 5, // both, its shadow bare stops
     GLARE_DRAW_LISTS = 6,
 };

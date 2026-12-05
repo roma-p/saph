@@ -261,14 +261,36 @@ struct Tables {
 // Element e's frame at offset (dx, dy) (pixels, y up) from its centre: the offset scaled,
 // turned and stretched (ex, ey: r0, th), its angle without the stretch (sectors, waves, the
 // rays' width), the radius its band is cut at.
+// What a part of Lens Flare's draw draws (glare_layout.h GLARE_PART_*), or any element (-1):
+// `kind`, the elements' kind when they all have it, their value alone computed (-1: any, every
+// kind's value computed for the one kept); `bare`, without the options ElementFrame::pick tests
+// (those left out: ms_lensflare.c row_part sorts the rows); `sector`, bare stops with their
+// sector.
+struct Part {
+    int kind = -1;
+    bool bare = false, sector = false;
+};
+inline Part part_of(int part) {
+    switch (part) {
+    case GLARE_PART_BARE_STOPS:
+        return {GLARE_STOPS, true, false};
+    case GLARE_PART_SECTOR_STOPS:
+        return {GLARE_STOPS, true, true};
+    case GLARE_PART_BARE_RAYS:
+        return {GLARE_RAYS, true, false};
+    default:
+        return {part, false, false};
+    }
+}
+
 struct ElementFrame {
     Expr rot, cr, sr, turned;
     Expr sx, sy, qx, qy; // scaled by the stretch (Glare); by rel_width, rel_height (Lens Flare)
     Expr ax, ay;         // scaled without the stretch
     Expr r0, th, angle, clip_r;
     Expr side; // cos(pi / the polygon's sides)
-    // (Lens Flare) a bare element's (GLARE_BARE_STOPS: none of the options pick() tests, each
-    // left out), else any element's
+    // (Lens Flare) a bare part's element (Part: none of the options pick() tests, each left
+    // out), else any element's
     bool bare = false;
     Expr pick(Expr option, Expr value, Expr otherwise) const {
         return bare ? otherwise : select(option, value, otherwise);
@@ -276,15 +298,14 @@ struct ElementFrame {
 };
 
 inline ElementFrame element_frame(const Field &field, Expr dx, Expr dy, Expr e,
-                                  const Tables *tables = nullptr, bool bare = false,
-                                  int only = -1) {
+                                  const Tables *tables = nullptr, Part part = Part()) {
     auto f = [&](int i) { return field(i, e); };
     std::vector<Expr> computed;
     if (!tables)
         computed = frame_constants(field, e);
     auto constant = [&](int k) { return tables ? tables->frame(k, e) : computed[k]; };
     ElementFrame m;
-    m.bare = bare;
+    m.bare = part.bare;
     Expr kind = f(GLARE_KIND);
     // (Lens Flare's shift_edge s: the shape's radius on the screen x s cos(a) + sqrt(1 - s^2
     // sin^2(a)), a the pixel's angle from the shift's direction (in rel_width, rel_height's
@@ -304,8 +325,8 @@ inline ElementFrame element_frame(const Field &field, Expr dx, Expr dy, Expr e,
     m.sx = dx / f(GLARE_SCALE_X), m.sy = dy / f(GLARE_SCALE_Y);
     // (Lens Flare: scaled by rel_width, rel_height in the screen's frame (q), then turned by
     // its rotation and stretched in that frame)
-    // (bare stops: always, ms_lensflare.c bare_stops)
-    m.turned = bare ? Expr(true) : f(GLARE_TURNED_FRAME) == 1.0f;
+    // (bare parts: always, ms_lensflare.c row_part)
+    m.turned = part.bare ? Expr(true) : f(GLARE_TURNED_FRAME) == 1.0f;
     m.cr = constant(FRAME_ROT_C), m.sr = constant(FRAME_ROT_S);
     m.qx = dx / max(f(GLARE_REL_X), 1e-6f), m.qy = dy / max(f(GLARE_REL_Y), 1e-6f);
     // (its shape's turn: GLARE_UNTURN less, its angles' the whole of it)
@@ -362,11 +383,11 @@ inline ElementFrame element_frame(const Field &field, Expr dx, Expr dy, Expr e,
         m.th = m.pick(s_e != 0.0f, around, m.th);
     }
     m.side = constant(FRAME_SIDE);
-    // (only: the elements' kind when they all have it, element_values')
+    // (the part's kind, when its elements all have it)
     Expr q_r = sqrt(m.qx * m.qx + m.qy * m.qy);
-    Expr turned_clip = only == GLARE_RAYS ? q_r
-                       : only >= 0        ? m.r0
-                                          : select(kind == GLARE_RAYS, q_r, m.r0);
+    Expr turned_clip = part.kind == GLARE_RAYS ? q_r
+                       : part.kind >= 0        ? m.r0
+                                               : select(kind == GLARE_RAYS, q_r, m.r0);
     m.clip_r = select(m.turned, turned_clip, sqrt(dx * dx + dy * dy) / f(GLARE_CLIP_SCALE));
     return m;
 }
@@ -665,24 +686,18 @@ inline Expr element_value(const Field &field, Expr dx, Expr dy, Expr c, Expr e,
 
 // element_value's three channels at once (Lens Flare): what does not depend on the channel
 // (the frame, the radius, the sectors, the noises, the rays) once, the channels' parts (the
-// profile, the image (image(c), or none), the gain) each, with the same operations. `only`: the
-// elements' kind (GLARE_KIND) when they all have it, their value alone computed (the same;
-// GLARE_BARE_STOPS: stops without the options ElementFrame::pick tests, those left out;
-// GLARE_SECTOR_STOPS: the same with their sector; GLARE_BARE_RAYS: rays the same, without
-// shift_edge);
-// -1: any kind, every kind's value computed for the one kept. `tables`: the rays' lines and the
+// profile, the image (image(c), or none), the gain) each, with the same operations. `part`:
+// what part_of(part) says (the same values); -1, any element. `tables`: the rays' lines and the
 // frames' constants from tables (else computed here).
 inline std::vector<Expr> element_values(const Field &field, Expr dx, Expr dy, Expr e,
                                         const Angular *noise, const std::function<Expr(int)> &image,
                                         const Profile *profile, const Streaks *streaks = nullptr,
-                                        int only = -1, const Tables *tables = nullptr) {
+                                        int part = -1, const Tables *tables = nullptr) {
     auto f = [&](int i) { return field(i, e); };
     Expr kind = f(GLARE_KIND);
-    const bool sectored = only == GLARE_SECTOR_STOPS;
-    const bool bare = only == GLARE_BARE_STOPS || sectored || only == GLARE_BARE_RAYS;
-    if (bare)
-        only = only == GLARE_BARE_RAYS ? GLARE_RAYS : GLARE_STOPS;
-    const ElementFrame m = element_frame(field, dx, dy, e, tables, bare, only);
+    const Part drawn = part_of(part);
+    const int only = drawn.kind;
+    const ElementFrame m = element_frame(field, dx, dy, e, tables, drawn);
     Expr falloff = falloff_value(field, m, e);
     Expr r = stops_radius(field, m, e, noise);
     Expr u, v;
@@ -690,8 +705,8 @@ inline std::vector<Expr> element_values(const Field &field, Expr dx, Expr dy, Ex
     // sector_waves')
     Expr whole = f(GLARE_WIDTH) >= 2.0f * PI - 1e-5f && f(GLARE_SOFTNESS) == 0.0f;
     Expr sector = f(GLARE_SECTOR) != 0.0f && !whole;
-    Expr window = sectored ? select(sector, sector_window(field, m, e, u, v), 1.0f)
-                           : m.pick(sector, sector_window(field, m, e, u, v), 1.0f);
+    Expr window = drawn.sector ? select(sector, sector_window(field, m, e, u, v), 1.0f)
+                               : m.pick(sector, sector_window(field, m, e, u, v), 1.0f);
     Expr waves = m.pick(f(GLARE_WAVE) != 0.0f, sector_waves(field, e, u, v), 1.0f);
     Expr nb, nv, mode, both;
     if (noise) {
@@ -746,10 +761,11 @@ inline Expr element_reach(const Field &field, Expr e) {
            4.0f * field(GLARE_SIGMA, e) + 4.0f;
 }
 
-// How far bare stops (GLARE_BARE_STOPS; Lens Flare) reach (pixels): their profile's end
-// (profile_end), stretched, without element_reach's room for the options. Their radius r0 is the
-// offset over the stretch, at least; a regular polygon's radius at least r0 (roundness at most 1),
-// an irregular one's not always: element_reach for those. At most element_reach.
+// How far bare stops (GLARE_PART_BARE_STOPS, _SECTOR_STOPS; Lens Flare) reach (pixels): their
+// profile's end (profile_end), stretched, without element_reach's room for the options. Their
+// radius r0 is the offset over the stretch, at least; a regular polygon's radius at least r0
+// (roundness at most 1), an irregular one's not always: element_reach for those. At most
+// element_reach.
 inline Expr bare_reach(const Field &field, Expr e) {
     Expr rel = max(max(field(GLARE_REL_X, e), field(GLARE_REL_Y, e)), 1.0f);
     Expr reach = profile_end(field, e) * max(field(GLARE_SCALE_X, e), field(GLARE_SCALE_Y, e)) * rel;

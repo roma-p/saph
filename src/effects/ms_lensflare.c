@@ -358,8 +358,7 @@ typedef struct {
         *output;
     int from, invert, count, noise_count, blur, combine, tint;
     int lines; // the most lines of the rays rows (ms_lensflare_draw's loop over them)
-    // the rows drawn, by how (GLARE_DRAW_*) and kind (GLARE_KIND, GLARE_BARE_STOPS): part
-    // l x GLARE_PARTS + k's size
+    // the rows drawn in each part (row_part): list l's part p, l x GLARE_PARTS + p
     int parts[GLARE_DRAW_LISTS * GLARE_PARTS];
     float spot[3];  // the occlusion's disc: its centre, its radius (pixels)
     int square;     // the half side of the square of pixels it may cover
@@ -853,67 +852,74 @@ static int whole_sector(const float *row) {
     return row[GLARE_SECTOR] == 0 || (row[GLARE_WIDTH] >= whole_turn && row[GLARE_SOFTNESS] == 0);
 }
 
-// Whether row `row` is bare stops (GLARE_BARE_STOPS: as the kernel leaves out, none of the
+// Whether row `row` is bare stops (GLARE_PART_BARE_STOPS: as the kernel leaves out, none of the
 // options it tests).
 static int bare_stops(const float *row) { return plain_stops(row) && whole_sector(row); }
 
-// Whether row `row` is bare rays (GLARE_BARE_RAYS: in Lens Flare's turned frame, without
+// Whether row `row` is bare rays (GLARE_PART_BARE_RAYS: in Lens Flare's turned frame, without
 // shift_edge).
 static int bare_rays(const float *row) {
     return row[GLARE_KIND] == GLARE_RAYS && row[GLARE_TURNED_FRAME] == 1 &&
            row[GLARE_SHIFT_EDGE] == 0;
 }
 
-// The rows drawn (none of size 0, no shadow's own row) in lists by how (GLARE_DRAW_*), each in
-// parts by kind (GLARE_KIND, and GLARE_BARE_STOPS; `parts` their sizes), one after the other,
-// then the shadows' rows (their references renumbered). Returns 0 without the memory.
+// The part row `e` of `rows` (`count`) is drawn in: list x GLARE_PARTS + part, its list by how
+// (GLARE_DRAW_*: plain or special, masked by no shadow, any or bare stops), its part by kind and
+// what its options allow (GLARE_PART_*); GLARE_DRAW_LISTS x GLARE_PARTS when it is not drawn
+// (size 0, a shadow's own row, an unknown kind).
+static int row_part(float (*rows)[GLARE_FIELDS], int count, int e) {
+    const float *row = rows[e];
+    const int kind = (int)row[GLARE_KIND];
+    if (!(row[GLARE_R] > 0) || row[GLARE_HIDDEN] != 0 || kind < 0 || kind >= GLARE_KINDS)
+        return GLARE_DRAW_LISTS * GLARE_PARTS;
+    const int special = row[GLARE_RN_OCTAVES] > 0 || row[GLARE_NB] != 0 || row[GLARE_TEX] != 0 ||
+                        row[GLARE_TN_AMP] != 0 || row[GLARE_STREAK_AMP] != 0 ||
+                        row[GLARE_IRREGULAR] != 0 || row[GLARE_WAVE_BLUR] != 0;
+    const int shadow = (int)row[GLARE_SHADOW_ROW];
+    const int masked = shadow <= 0                                       ? 0
+                       : shadow <= count && bare_stops(rows[shadow - 1]) ? GLARE_DRAW_BARE_SHADOWED
+                                                                         : GLARE_DRAW_SHADOWED;
+    const int list = (special ? GLARE_DRAW_SPECIAL : GLARE_DRAW_PLAIN) + masked;
+    const int part = bare_stops(row)    ? GLARE_PART_BARE_STOPS
+                     : plain_stops(row) ? GLARE_PART_SECTOR_STOPS
+                     : bare_rays(row)   ? GLARE_PART_BARE_RAYS
+                                        : kind;
+    return list * GLARE_PARTS + part;
+}
+
+// The rows sorted by part (row_part; `parts` their sizes), in their order within each, the
+// undrawn last, the shadows' references renumbered. Returns 0 without the memory.
 static int sort_rows(float (*rows)[GLARE_FIELDS], int count,
                      int parts[GLARE_DRAW_LISTS * GLARE_PARTS]) {
-    // (all `count` rows land in `sorted`, the undrawn last: the rows past them stay 0)
+    enum { PARTS = GLARE_DRAW_LISTS * GLARE_PARTS };
     const size_t room = count > 0 ? (size_t)count : 1;
     float (*sorted)[GLARE_FIELDS] = malloc(room * sizeof *sorted);
-    int *at = malloc(room * sizeof(int)), n = 0;
-    if (!sorted || !at) {
+    int *part = malloc(room * sizeof(int)), *at = malloc(room * sizeof(int));
+    if (!sorted || !part || !at) {
         free(sorted);
+        free(part);
         free(at);
         return 0;
     }
-    for (int part = 0; part <= GLARE_DRAW_LISTS * GLARE_PARTS; ++part)
-        for (int e = 0; e < count; ++e) {
-            const int drawn = rows[e][GLARE_R] > 0 && rows[e][GLARE_HIDDEN] == 0;
-            const int special = rows[e][GLARE_RN_OCTAVES] > 0 || rows[e][GLARE_NB] != 0 ||
-                                rows[e][GLARE_TEX] != 0 || rows[e][GLARE_TN_AMP] != 0 ||
-                                rows[e][GLARE_STREAK_AMP] != 0 || rows[e][GLARE_IRREGULAR] != 0 ||
-                                rows[e][GLARE_WAVE_BLUR] != 0;
-            // (masked by its shadow: bare stops apart, GLARE_DRAW_*BARE_SHADOWED)
-            const int shadow = (int)rows[e][GLARE_SHADOW_ROW];
-            const int bare_shadow = shadow > 0 && shadow <= count && bare_stops(rows[shadow - 1]);
-            const int masked = shadow <= 0  ? 0
-                               : bare_shadow ? GLARE_DRAW_BARE_SHADOWED
-                                             : GLARE_DRAW_SHADOWED;
-            const int list = (special ? GLARE_DRAW_SPECIAL : GLARE_DRAW_PLAIN) + masked;
-            const int kind = (int)rows[e][GLARE_KIND];
-            const int in = !drawn || kind < 0 || kind >= GLARE_KINDS
-                               ? GLARE_DRAW_LISTS * GLARE_PARTS
-                           : bare_stops(rows[e])
-                               ? list * GLARE_PARTS + GLARE_BARE_STOPS
-                           : plain_stops(rows[e])
-                               ? list * GLARE_PARTS + GLARE_SECTOR_STOPS
-                           : bare_rays(rows[e])
-                               ? list * GLARE_PARTS + GLARE_BARE_RAYS
-                               : list * GLARE_PARTS + kind;
-            if (in != part)
-                continue;
-            memcpy(sorted[n], rows[e], sizeof *sorted);
-            at[e] = n++;
-            if (part < GLARE_DRAW_LISTS * GLARE_PARTS)
-                ++parts[part];
-        }
-    for (int e = 0; e < n; ++e)
+    // (each part's first place: the sizes of those before it, the undrawn rows' part last)
+    int first[PARTS + 1] = {0};
+    for (int e = 0; e < count; ++e) {
+        part[e] = row_part(rows, count, e);
+        if (part[e] < PARTS)
+            ++parts[part[e]];
+    }
+    for (int p = 1; p <= PARTS; ++p)
+        first[p] = first[p - 1] + parts[p - 1];
+    for (int e = 0; e < count; ++e)
+        at[e] = first[part[e]]++;
+    for (int e = 0; e < count; ++e)
+        memcpy(sorted[at[e]], rows[e], sizeof *sorted);
+    for (int e = 0; e < count; ++e)
         if (sorted[e][GLARE_SHADOW_ROW] > 0)
             sorted[e][GLARE_SHADOW_ROW] = (float)(at[(int)sorted[e][GLARE_SHADOW_ROW] - 1] + 1);
-    memcpy(rows, sorted, sizeof *sorted * (size_t)n);
+    memcpy(rows, sorted, sizeof *sorted * (size_t)count);
     free(sorted);
+    free(part);
     free(at);
     return 1;
 }
