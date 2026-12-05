@@ -238,6 +238,24 @@ using Profile = std::function<Expr(Expr, Expr, Expr)>;
 // line's width (the same on each line, along all of it).
 using Streaks = std::function<Expr(Expr, Expr)>;
 
+// Element e's constants (FRAME_*: the cosines and sines of its angles), from the row alone.
+enum { FRAME_SHIFT_C, FRAME_SHIFT_S, FRAME_ROT_C, FRAME_ROT_S, FRAME_UNTURNED_C, FRAME_UNTURNED_S,
+       FRAME_SIDE, FRAME_FIELDS };
+inline std::vector<Expr> frame_constants(const Field &field, Expr e) {
+    auto f = [&](int i) { return field(i, e); };
+    Expr rot = f(GLARE_ROTATE), u_rot = rot - f(GLARE_UNTURN);
+    return {cos(f(GLARE_SHIFT_DIR)), sin(f(GLARE_SHIFT_DIR)), cos(rot), sin(rot), cos(u_rot),
+            sin(u_rot), cos(PI / max(f(GLARE_SIDES), 3.0f))};
+}
+
+// ray_line's value k for line j of element e, frame_constants' value k for element e, read
+// from tables (Lens Flare, lensflare_generator.cpp): the same, once a render, not at each
+// pixel.
+struct Tables {
+    std::function<Expr(int, Expr, Expr)> lines;
+    std::function<Expr(int, Expr)> frame;
+};
+
 // Element e's frame at offset (dx, dy) (pixels, y up) from its centre: the offset scaled,
 // turned and stretched (ex, ey: r0, th), its angle without the stretch (sectors, waves, the
 // rays' width), the radius its band is cut at.
@@ -246,17 +264,23 @@ struct ElementFrame {
     Expr sx, sy, qx, qy; // scaled by the stretch (Glare); by rel_width, rel_height (Lens Flare)
     Expr ax, ay;         // scaled without the stretch
     Expr r0, th, angle, clip_r;
+    Expr side; // cos(pi / the polygon's sides)
 };
 
-inline ElementFrame element_frame(const Field &field, Expr dx, Expr dy, Expr e) {
+inline ElementFrame element_frame(const Field &field, Expr dx, Expr dy, Expr e,
+                                  const Tables *tables = nullptr) {
     auto f = [&](int i) { return field(i, e); };
+    std::vector<Expr> computed;
+    if (!tables)
+        computed = frame_constants(field, e);
+    auto constant = [&](int k) { return tables ? tables->frame(k, e) : computed[k]; };
     ElementFrame m;
     Expr kind = f(GLARE_KIND);
     // (Lens Flare's shift_edge s: the shape's radius on the screen x s cos(a) + sqrt(1 - s^2
     // sin^2(a)), a the pixel's angle from the shift's direction (in rel_width, rel_height's
     // frame): each radius r a circle centred s r along it at stretch 1, and the same factor on
     // the stretched shape (rings at stretches 0.5 to 2, s 0.3 to 0.7, with stretch_distort))
-    Expr s_e = f(GLARE_SHIFT_EDGE), s_c = cos(f(GLARE_SHIFT_DIR)), s_s = sin(f(GLARE_SHIFT_DIR));
+    Expr s_e = f(GLARE_SHIFT_EDGE), s_c = constant(FRAME_SHIFT_C), s_s = constant(FRAME_SHIFT_S);
     Expr s_qx = dx / max(f(GLARE_REL_X), 1e-6f), s_qy = dy / max(f(GLARE_REL_Y), 1e-6f);
     Expr s_len = sqrt(s_qx * s_qx + s_qy * s_qy);
     Expr s_cos = select(s_len > 0.0f, (s_qx * s_c + s_qy * s_s) / max(s_len, 1e-12f), 0.0f);
@@ -271,10 +295,10 @@ inline ElementFrame element_frame(const Field &field, Expr dx, Expr dy, Expr e) 
     // (Lens Flare: scaled by rel_width, rel_height in the screen's frame (q), then turned by
     // its rotation and stretched in that frame)
     m.turned = f(GLARE_TURNED_FRAME) == 1.0f;
-    m.cr = cos(m.rot), m.sr = sin(m.rot);
+    m.cr = constant(FRAME_ROT_C), m.sr = constant(FRAME_ROT_S);
     m.qx = dx / max(f(GLARE_REL_X), 1e-6f), m.qy = dy / max(f(GLARE_REL_Y), 1e-6f);
     // (its shape's turn: GLARE_UNTURN less, its angles' the whole of it)
-    Expr u_rot = m.rot - f(GLARE_UNTURN), u_c = cos(u_rot), u_s = sin(u_rot);
+    Expr u_c = constant(FRAME_UNTURNED_C), u_s = constant(FRAME_UNTURNED_S);
     Expr tx = m.qx * u_c + m.qy * u_s, ty = -m.qx * u_s + m.qy * u_c;
     // (Glare's renderer 8 (2): Rel Width / Height along x, y, turned, then the stretch: the
     // angle frame's point over the stretch alone, SCALE / ANGLE)
@@ -325,6 +349,7 @@ inline ElementFrame element_frame(const Field &field, Expr dx, Expr dy, Expr e) 
         m.angle = select(s_e != 0.0f, around, m.angle);
         m.th = select(s_e != 0.0f, around, m.th);
     }
+    m.side = constant(FRAME_SIDE);
     m.clip_r = select(m.turned, select(kind == GLARE_RAYS, sqrt(m.qx * m.qx + m.qy * m.qy), m.r0),
                       sqrt(dx * dx + dy * dy) / f(GLARE_CLIP_SCALE));
     return m;
@@ -354,7 +379,7 @@ inline Expr stops_radius(const Field &field, const ElementFrame &m, Expr e, cons
     Expr phase = m.th - start;
     Expr poly_phase = m.th - f(GLARE_POLY_START);
     Expr phi = poly_phase - seg * floor(poly_phase / seg) - seg / 2.0f;
-    Expr edge = cos(PI / max(sides, 3.0f)) / cos(phi);
+    Expr edge = m.side / cos(phi);
     if (noise) {
         // (Lens Flare's irregular polygons, with the noisy elements: the side the angle is on,
         // the last vertex before it by halving, its half angle and middle)
@@ -503,12 +528,12 @@ inline Expr sector_waves(const Field &field, Expr e, Expr u, Expr v) {
 
 // RAYS: lines through the centre, 1 - d / L along (stretched), 1 - smoothstep(d / w) across
 // (not stretched); cut at L unstretched. streaks: Lens Flare's, x by the offset across.
-inline Expr rays_value(const Field &field, const ElementFrame &m, Expr dx, Expr dy, Expr e,
-                       const Streaks *streaks = nullptr) {
+// Ray line j of rays element e: what does not depend on the pixel (RAY_*), from the row alone.
+enum { RAY_CA, RAY_SA, RAY_LENGTH, RAY_VX, RAY_VY, RAY_VLEN, RAY_WIDTH, RAY_THIN, RAY_FIELDS };
+inline std::vector<Expr> ray_line(const Field &field, Expr j, Expr e) {
     auto f = [&](int i) { return field(i, e); };
     Expr L = f(GLARE_R), w = f(GLARE_RAY_WIDTH), lines = f(GLARE_LINES);
-    RDom j(0, GLARE_MAX_LINES, "j");
-    j.where(cast<float>(j) < lines);
+    Expr rot = f(GLARE_ROTATE), turned = f(GLARE_TURNED_FRAME) == 1.0f; // (element_frame's)
     // (each line's length and turn: MillSaph's random by the line and the seed, its whole
     // part: the reference's lines the same from 0 to 0.48)
     Expr seed = cast<int>(floor(f(GLARE_RAY_SEED))) * 1000;
@@ -534,29 +559,45 @@ inline Expr rays_value(const Field &field, const ElementFrame &m, Expr dx, Expr 
     Expr lmin = f(GLARE_RAY_MIN);
     Expr Lj = L * select(lmin < 1.0f, lmin + (1.0f - lmin) * u_length, 1.0f);
     Expr spacing = PI / select(lines > 0.0f, lines, 1.0f);
-    Expr ang = m.rot + cast<float>(j) * spacing + f(GLARE_RAY_JITTER) * (u_turn - 0.5f) * spacing;
+    Expr ang = rot + cast<float>(j) * spacing + f(GLARE_RAY_JITTER) * (u_turn - 0.5f) * spacing;
     Expr ca = cos(ang), sa = sin(ang); // (Lens Flare's frame q: the screen's, the same angle)
     // (Lens Flare: each line as long as the element's stretched ellipse along its angle in the
     // element's frame, the angle kept: L / sqrt((cos / kx)^2 + (sin / ky)^2); the reference's
     // lengths at 12 angles, stretch 0.25-4, rotate 0 and 30)
-    Expr phi = ang - m.rot;
+    Expr phi = ang - rot;
     Expr ex_ = cos(phi) / max(f(GLARE_SCALE_X), 1e-6f),
          ey_ = sin(phi) / max(f(GLARE_SCALE_Y), 1e-6f);
-    Lj = select(m.turned, Lj / max(sqrt(ex_ * ex_ + ey_ * ey_), 1e-6f), Lj);
+    Lj = select(turned, Lj / max(sqrt(ex_ * ex_ + ey_ * ey_), 1e-6f), Lj);
     // (Lens Flare: each line turned by the rotation in the frame q, its length there; its
     // width across it as the squeeze makes it: x rel_width rel_height / |v|)
     Expr vx = f(GLARE_REL_X) * ca, vy = f(GLARE_REL_Y) * sa;
     Expr vlen = max(sqrt(vx * vx + vy * vy), 1e-6f);
-    Expr along_q = (dx * vx + dy * vy) / (vlen * vlen);
     // (on the screen: x rel_height cos^2 + rel_width sin^2 of the line's angle there (fitted
     // at 4 angles), at least 0.75 px wide, as bright in all)
     Expr squeezed = w * (f(GLARE_REL_Y) * ca * ca + f(GLARE_REL_X) * sa * sa);
     Expr shown = max(squeezed, 0.75f);
+    Expr ray_w = select(turned, shown, w), thin = select(turned, squeezed / shown, 1.0f);
+    Expr safe_w = select(ray_w > 0.0f, ray_w, 1.0f); // no width: no rays
+    return {ca, sa, Lj, vx, vy, vlen, safe_w, thin};
+}
+
+inline Expr rays_value(const Field &field, const ElementFrame &m, Expr dx, Expr dy, Expr e,
+                       const Streaks *streaks = nullptr, const Tables *tables = nullptr) {
+    auto f = [&](int i) { return field(i, e); };
+    Expr w = f(GLARE_RAY_WIDTH);
+    RDom j(0, GLARE_MAX_LINES, "j");
+    j.where(cast<float>(j) < f(GLARE_LINES));
+    std::vector<Expr> computed;
+    if (!tables)
+        computed = ray_line(field, j, e);
+    auto line = [&](int k) { return tables ? tables->lines(k, j, e) : computed[k]; };
+    Expr ca = line(RAY_CA), sa = line(RAY_SA), Lj = line(RAY_LENGTH);
+    Expr vx = line(RAY_VX), vy = line(RAY_VY), vlen = line(RAY_VLEN);
+    Expr safe_w = line(RAY_WIDTH), thin = line(RAY_THIN);
+    Expr along_q = (dx * vx + dy * vy) / (vlen * vlen);
     Expr across_s = (-dx * vy + dy * vx) / vlen;
     Expr along = select(m.turned, along_q, m.sx * ca + m.sy * sa);
     Expr across = select(m.turned, across_s, -m.ax * sa + m.ay * ca);
-    Expr ray_w = select(m.turned, shown, w), thin = select(m.turned, squeezed / shown, 1.0f);
-    Expr safe_w = select(ray_w > 0.0f, ray_w, 1.0f); // no width: no rays
     Expr streak = streaks ? (*streaks)(across / safe_w, e) : Expr(1.0f);
     return select(w > 0.0f,
                   sum(max(1.0f - abs(along) / Lj, 0.0f) *
@@ -608,13 +649,17 @@ inline Expr element_value(const Field &field, Expr dx, Expr dy, Expr c, Expr e,
 
 // element_value's three channels at once (Lens Flare): what does not depend on the channel
 // (the frame, the radius, the sectors, the noises, the rays) once, the channels' parts (the
-// profile, the image (image(c), or none), the gain) each, with the same operations.
+// profile, the image (image(c), or none), the gain) each, with the same operations. `only`: the
+// elements' kind (GLARE_KIND) when they all have it, their value alone computed (the same);
+// -1: any kind, every kind's value computed for the one kept. `tables`: the rays' lines and the
+// frames' constants from tables (else computed here).
 inline std::vector<Expr> element_values(const Field &field, Expr dx, Expr dy, Expr e,
                                         const Angular *noise, const std::function<Expr(int)> &image,
-                                        const Profile *profile, const Streaks *streaks = nullptr) {
+                                        const Profile *profile, const Streaks *streaks = nullptr,
+                                        int only = -1, const Tables *tables = nullptr) {
     auto f = [&](int i) { return field(i, e); };
     Expr kind = f(GLARE_KIND);
-    const ElementFrame m = element_frame(field, dx, dy, e);
+    const ElementFrame m = element_frame(field, dx, dy, e, tables);
     Expr falloff = falloff_value(field, m, e);
     Expr r = stops_radius(field, m, e, noise);
     Expr u, v;
@@ -629,7 +674,7 @@ inline std::vector<Expr> element_values(const Field &field, Expr dx, Expr dy, Ex
         mode = f(GLARE_WAVE_NOISE);
         both = nb != 0.0f && f(GLARE_WAVE) != 0.0f;
     }
-    Expr ray = rays_value(field, m, dx, dy, e, streaks);
+    Expr ray = rays_value(field, m, dx, dy, e, streaks, tables);
     const int gains[3] = {GLARE_GAIN_R, GLARE_GAIN_G, GLARE_GAIN_B};
     std::vector<Expr> values;
     for (int c = 0; c < 3; ++c) {
@@ -640,10 +685,16 @@ inline std::vector<Expr> element_values(const Field &field, Expr dx, Expr dy, Ex
             gradient = select(f(GLARE_WAVE_BLUR) != 0.0f, shape * nv, nb == 0.0f, gradient,
                               both && mode == 1.0f, shape * (waves + nb * nv), both && mode == 2.0f,
                               gradient * (1.0f + nb * (nv - 0.5f)), gradient * nb * nv);
-        Expr value = select(kind == GLARE_FALLOFF, falloff, kind == GLARE_RAYS, ray, gradient);
+        Expr value = only == GLARE_FALLOFF ? falloff
+                     : only == GLARE_RAYS  ? ray
+                     : only >= 0           ? gradient
+                                 : select(kind == GLARE_FALLOFF, falloff, kind == GLARE_RAYS, ray,
+                                          gradient);
         if (image) {
             Expr im = image(c);
-            value = select(kind == GLARE_IMAGE, im, value * im);
+            value = only == GLARE_IMAGE ? im
+                    : only >= 0         ? value * im
+                                        : select(kind == GLARE_IMAGE, im, value * im);
         }
         values.push_back(value * f(gains[c]));
     }

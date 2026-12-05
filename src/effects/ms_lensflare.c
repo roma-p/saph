@@ -357,9 +357,10 @@ typedef struct {
     MsImage *source, *occluder, *rows, *noise_rows, *texels, *draws, *visible, *flare, *glowed,
         *output;
     int from, invert, count, noise_count, blur, combine, tint;
-    int sizes[GLARE_DRAW_LISTS]; // the rows drawn, by how (GLARE_DRAW_*): list k's size
-    float spot[3];               // the occlusion's disc: its centre, its radius (pixels)
-    int square;                  // the half side of the square of pixels it may cover
+    // the rows drawn, by how (GLARE_DRAW_*) and kind (GLARE_KIND): part l x GLARE_KINDS + k's size
+    int parts[GLARE_DRAW_LISTS * GLARE_KINDS];
+    float spot[3];  // the occlusion's disc: its centre, its radius (pixels)
+    int square;     // the half side of the square of pixels it may cover
     int origin[4];  // the first pixel of the part of the occluder it reads, the image's size
     float shown[4]; // the occlusion's result: how much shows, the hotspot's shift (x, y), 1
     float gain[3], hue, saturation, blur_frac, bg, affect_alpha;
@@ -396,18 +397,33 @@ static int run_occlusion(MsApi api, void *user) {
 // The elements drawn, the Diffraction Glow, the finish; on `api`.
 static int run(MsApi api, void *user) {
     const Job *j = user;
-    int status = MS_KERNEL(
-        MS_K_LENSFLARE_DRAW, api, MS_IMAGE("rows", j->rows), MS_IMAGE("noise_rows", j->noise_rows),
-        MS_INT("plain", j->sizes[0]), MS_INT("shadowed", j->sizes[1]),
-        MS_INT("special", j->sizes[2]), MS_INT("special_shadowed", j->sizes[3]),
-        MS_IMAGE("texels", j->texels), MS_IMAGE("noise_draws", j->draws),
-        MS_IMAGE("visible", j->visible), MS_INT("count", j->count > 0 ? j->count : 1),
-        MS_INT("samples", profile_samples(j->count)), MS_FLOAT("amp", j->atmosphere.amp),
-        MS_FLOAT("freq", j->atmosphere.freq), MS_FLOAT("persistence", j->atmosphere.persistence),
-        MS_FLOAT("z", j->atmosphere.z), MS_INT("octaves", j->atmosphere.octaves),
-        MS_FLOAT("occluded_bright", j->occluded_bright),
-        MS_FLOAT("occluded_width", j->occluded_width), MS_FLOAT("tex_gamma", j->tex_gamma),
-        MS_FLOAT("tex_saturation", j->tex_saturation), MS_IMAGE("flare", j->flare));
+    enum { PARTS = GLARE_DRAW_LISTS * GLARE_KINDS };
+    MsArg args[17 + PARTS] = {MS_IMAGE("rows", j->rows),
+                              MS_IMAGE("noise_rows", j->noise_rows),
+                              MS_IMAGE("texels", j->texels),
+                              MS_IMAGE("noise_draws", j->draws),
+                              MS_IMAGE("visible", j->visible),
+                              MS_INT("count", j->count > 0 ? j->count : 1),
+                              MS_INT("samples", profile_samples(j->count)),
+                              MS_FLOAT("amp", j->atmosphere.amp),
+                              MS_FLOAT("freq", j->atmosphere.freq),
+                              MS_FLOAT("persistence", j->atmosphere.persistence),
+                              MS_FLOAT("z", j->atmosphere.z),
+                              MS_INT("octaves", j->atmosphere.octaves),
+                              MS_FLOAT("occluded_bright", j->occluded_bright),
+                              MS_FLOAT("occluded_width", j->occluded_width),
+                              MS_FLOAT("tex_gamma", j->tex_gamma),
+                              MS_FLOAT("tex_saturation", j->tex_saturation),
+                              MS_IMAGE("flare", j->flare)};
+    // (the parts' sizes: the kernel's parts_0, parts_1, ...)
+    static const char *const part_names[PARTS] = {"parts_0",  "parts_1",  "parts_2",  "parts_3",
+                                                  "parts_4",  "parts_5",  "parts_6",  "parts_7",
+                                                  "parts_8",  "parts_9",  "parts_10", "parts_11",
+                                                  "parts_12", "parts_13", "parts_14", "parts_15"};
+    int count = 17;
+    for (int p = 0; p < PARTS; ++p)
+        args[count++] = MS_INT(part_names[p], j->parts[p]);
+    int status = ms_kernel(MS_K_LENSFLARE_DRAW, api, args, count);
     if (status == 0 && j->glowed)
         status =
             MS_KERNEL(MS_K_LENSFLARE_GLOW, api, MS_IMAGE("flare", j->flare),
@@ -816,10 +832,11 @@ static float *lens_texels(const MsRender *r, const MsJson *nodes, MsLensTextures
     return texels;
 }
 
-// The rows drawn (none of size 0, no shadow's own row) in lists by how (GLARE_DRAW_*: `sizes`
-// their sizes), one after the other, then the shadows' rows (their references renumbered).
-// Returns 0 without the memory.
-static int sort_rows(float (*rows)[GLARE_FIELDS], int count, int sizes[GLARE_DRAW_LISTS]) {
+// The rows drawn (none of size 0, no shadow's own row) in lists by how (GLARE_DRAW_*), each in
+// parts by kind (GLARE_KIND; `parts` their sizes), one after the other, then the shadows' rows
+// (their references renumbered). Returns 0 without the memory.
+static int sort_rows(float (*rows)[GLARE_FIELDS], int count,
+                     int parts[GLARE_DRAW_LISTS * GLARE_KINDS]) {
     // (all `count` rows land in `sorted`, the undrawn last: the rows past them stay 0)
     const size_t room = count > 0 ? (size_t)count : 1;
     float (*sorted)[GLARE_FIELDS] = malloc(room * sizeof *sorted);
@@ -829,22 +846,25 @@ static int sort_rows(float (*rows)[GLARE_FIELDS], int count, int sizes[GLARE_DRA
         free(at);
         return 0;
     }
-    for (int list = 0; list <= GLARE_DRAW_LISTS; ++list)
+    for (int part = 0; part <= GLARE_DRAW_LISTS * GLARE_KINDS; ++part)
         for (int e = 0; e < count; ++e) {
             const int drawn = rows[e][GLARE_R] > 0 && rows[e][GLARE_HIDDEN] == 0;
             const int special = rows[e][GLARE_RN_OCTAVES] > 0 || rows[e][GLARE_NB] != 0 ||
                                 rows[e][GLARE_TEX] != 0 || rows[e][GLARE_TN_AMP] != 0 ||
                                 rows[e][GLARE_STREAK_AMP] != 0 || rows[e][GLARE_IRREGULAR] != 0 ||
                                 rows[e][GLARE_WAVE_BLUR] != 0;
-            const int kind = !drawn ? GLARE_DRAW_LISTS
-                                    : (special ? GLARE_DRAW_SPECIAL : GLARE_DRAW_PLAIN) +
-                                          (rows[e][GLARE_SHADOW_ROW] > 0);
-            if (kind != list)
+            const int list =
+                (special ? GLARE_DRAW_SPECIAL : GLARE_DRAW_PLAIN) + (rows[e][GLARE_SHADOW_ROW] > 0);
+            const int kind = (int)rows[e][GLARE_KIND];
+            const int in = !drawn || kind < 0 || kind >= GLARE_KINDS
+                               ? GLARE_DRAW_LISTS * GLARE_KINDS
+                               : list * GLARE_KINDS + kind;
+            if (in != part)
                 continue;
             memcpy(sorted[n], rows[e], sizeof *sorted);
             at[e] = n++;
-            if (list < GLARE_DRAW_LISTS)
-                ++sizes[list];
+            if (part < GLARE_DRAW_LISTS * GLARE_KINDS)
+                ++parts[part];
         }
     for (int e = 0; e < n; ++e)
         if (sorted[e][GLARE_SHADOW_ROW] > 0)
@@ -1007,7 +1027,7 @@ static int render(const MsRender *r) {
     } else {
         j.noise_count = share_noises(rows, j.count, noise_rows);
         texels = lens_texels(r, nodes, &textures, &texel_rows);
-        if (texels && !sort_rows(rows, j.count, j.sizes))
+        if (texels && !sort_rows(rows, j.count, j.parts))
             ms_out_of_memory(r);
         else if (texels)
             ok = draw(r, &j, rows, noise_rows, texels, texel_rows, glow);

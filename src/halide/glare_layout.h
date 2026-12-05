@@ -20,10 +20,12 @@ enum {
     GLARE_STOPS = 1,   // colour stops along the radius (spot, ring, blob, polar_flare, fancy_spot)
     GLARE_RAYS = 2,    // ray lines through the centre
     GLARE_IMAGE = 3,   // Lens Flare's texture: its image alone (GLARE_TEX_*)
+    GLARE_KINDS = 4,
 };
 
 // Lens Flare: how a row is drawn (ms_lensflare_draw sums each list apart: the shadow costs
-// another element's value, the noises and images their own work).
+// another element's value, the noises and images their own work); each list in parts by
+// kind (GLARE_KIND), each part with its kind's work alone.
 enum {
     GLARE_DRAW_PLAIN = 0,
     GLARE_DRAW_SHADOWED = 1,         // masked by its shadow
