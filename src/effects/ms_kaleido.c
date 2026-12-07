@@ -254,21 +254,43 @@ int ms_kaleido_run(MsApi api, void *user) {
             MS_FLOAT("pivot_x", j->pivot[0]), MS_FLOAT("pivot_y", j->pivot[1]),
             MS_FLOAT("inside_turn", j->inside_turn), MS_FLOAT("inside_x", j->inside[0]),
             MS_FLOAT("inside_y", j->inside[1]), MS_IMAGE("output", j->output));
+    // MS_WarpDrops: the drops' list from the Centers first (Glare's regions, 4 neighbours).
+    if (j->kind == MS_WARP_DROPS) {
+        status = MS_KERNEL(MS_K_DROPS_WEIGHTS, api, MS_IMAGE("centres", j->centres),
+                           MS_FLOAT("threshold", j->threshold), MS_IMAGE("weights", j->weights));
+        if (status == 0)
+            status = MS_KERNEL(MS_K_GLARE_LABEL_INIT, api, MS_IMAGE("glints", j->weights),
+                               MS_IMAGE("labels", j->labels[0]));
+        for (int i = 0; i < j->rounds && status == 0; ++i)
+            status = MS_KERNEL(MS_K_DROPS_LABEL_ROUND, api, MS_IMAGE("labels", j->labels[i % 2]),
+                               MS_IMAGE("out", j->labels[(i + 1) % 2]));
+        if (status == 0)
+            status =
+                MS_KERNEL(MS_K_DROPS_CENTRES, api, MS_IMAGE("weights", j->weights),
+                          MS_IMAGE("labels", j->labels[j->rounds % 2]), MS_IMAGE("list", j->drops));
+        if (status != 0)
+            return status;
+    }
     if (j->kind >= MS_WARP_POLAR)
-        return MS_KERNEL(j->kind == MS_WARP_POLAR     ? MS_K_PLACE_WARP_POLAR
-                         : j->kind == MS_WARP_FISHEYE ? MS_K_PLACE_WARP_FISHEYE
-                                                      : MS_K_PLACE_WARP_WAVES,
-                         api, WARP_ARGS(j, levels, levels_x, levels_y),
-                         MS_FLOAT("repeats", j->repeats), MS_FLOAT("stretch_x", j->stretch_x),
-                         MS_FLOAT("stretch_y", j->stretch_y), MS_FLOAT("inner", j->inner),
-                         MS_FLOAT("outer", j->outer), MS_FLOAT("strength", j->strength),
-                         MS_FLOAT("zoom", j->zoom), MS_FLOAT("shift_x", j->shift_x),
-                         MS_FLOAT("shift_y", j->shift_y), MS_FLOAT("a_kx", j->wave[0][0]),
-                         MS_FLOAT("a_ky", j->wave[0][1]), MS_FLOAT("a_x", j->wave[0][2]),
-                         MS_FLOAT("a_y", j->wave[0][3]), MS_FLOAT("a_phase", j->wave[0][4]),
-                         MS_FLOAT("b_kx", j->wave[1][0]), MS_FLOAT("b_ky", j->wave[1][1]),
-                         MS_FLOAT("b_x", j->wave[1][2]), MS_FLOAT("b_y", j->wave[1][3]),
-                         MS_FLOAT("b_phase", j->wave[1][4]), MS_IMAGE("output", j->output));
+        return MS_KERNEL(
+            j->kind == MS_WARP_POLAR     ? MS_K_PLACE_WARP_POLAR
+            : j->kind == MS_WARP_FISHEYE ? MS_K_PLACE_WARP_FISHEYE
+            : j->kind == MS_WARP_WAVES   ? MS_K_PLACE_WARP_WAVES
+                                         : MS_K_PLACE_WARP_DROPS,
+            api, WARP_ARGS(j, levels, levels_x, levels_y), MS_FLOAT("repeats", j->repeats),
+            MS_FLOAT("stretch_x", j->stretch_x), MS_FLOAT("stretch_y", j->stretch_y),
+            MS_FLOAT("inner", j->inner), MS_FLOAT("outer", j->outer),
+            MS_FLOAT("strength", j->strength), MS_FLOAT("zoom", j->zoom),
+            MS_FLOAT("shift_x", j->shift_x), MS_FLOAT("shift_y", j->shift_y),
+            MS_FLOAT("a_kx", j->wave[0][0]), MS_FLOAT("a_ky", j->wave[0][1]),
+            MS_FLOAT("a_x", j->wave[0][2]), MS_FLOAT("a_y", j->wave[0][3]),
+            MS_FLOAT("a_phase", j->wave[0][4]), MS_FLOAT("b_kx", j->wave[1][0]),
+            MS_FLOAT("b_ky", j->wave[1][1]), MS_FLOAT("b_x", j->wave[1][2]),
+            MS_FLOAT("b_y", j->wave[1][3]), MS_FLOAT("b_phase", j->wave[1][4]),
+            MS_IMAGE("drops", j->drops), MS_FLOAT("drop_amp", j->drop_amp),
+            MS_FLOAT("drop_k", j->drop_k), MS_FLOAT("drop_phase", j->drop_phase),
+            MS_FLOAT("drop_aspect", j->drop_aspect), MS_FLOAT("inner_soft", j->inner_soft),
+            MS_FLOAT("outer_soft", j->outer_soft), MS_IMAGE("output", j->output));
     return MS_KERNEL(j->kind == KIND_POLAR ? MS_K_KALEIDO_POLAR : MS_K_KALEIDO_RADIAL, api,
                      WARP_ARGS(j, levels, levels_x, levels_y), MS_FLOAT("zoom", j->zoom),
                      MS_FLOAT("repeats", j->repeats), MS_FLOAT("stretch_x", j->stretch_x),
@@ -309,21 +331,42 @@ static void tiles(const double *v, double w, double h, MsKaleidoJob *j) {
 int ms_kaleido_render(const MsRender *r, MsKaleidoJob *j, double mask_use, double invert_mask,
                       double blur_mask) {
     const int width = r->width, height = r->height;
-    MsImage source, output, levels;
+    const int drops = j->kind == MS_WARP_DROPS, mask_clip = drops ? j->centres_clip + 1 : 1;
+    MsImage source, output, levels, centres, weights, labels[2], list;
     ms_input_image(&source, r, 0);
     ms_output_image(&output, r);
-    const size_t floats[] = {ms_mask_floats(r, 1),
-                             j->filter ? ms_warp_levels_floats(width, height) : 0};
+    const size_t pixels = (size_t)width * height;
+    const size_t floats[] = {
+        ms_mask_floats(r, mask_clip), j->filter ? ms_warp_levels_floats(width, height) : 0,
+        drops ? pixels * 4 : 0,       drops ? pixels : 0,
+        drops ? pixels : 0,           3 * (size_t)(drops ? j->slots : 1)};
     float *block = malloc(ms_parts_size(floats, ARRAY_SIZE(floats))), *part[ARRAY_SIZE(floats)];
     if (!block)
         return ms_out_of_memory(r);
     ms_parts(block, floats, ARRAY_SIZE(floats), part);
     MsMask mask;
-    ms_mask_init(&mask, r, 1, 0, &source, part[0], mask_use, invert_mask, blur_mask);
+    ms_mask_init(&mask, r, mask_clip, 0, &source, part[0], mask_use, invert_mask, blur_mask);
     ms_image(&levels, part[1], 4, 1, 1, 4); // sized by ms_kaleido_run
     j->source = &source, j->levels = &levels, j->output = &output, j->mask = &mask;
-    MsImage *const inputs[] = {&source, mask.input};
-    MsImage *const between[] = {ms_mask_between(&mask), j->filter ? &levels : NULL};
+    // MS_WarpDrops: the Centers (the Source unconnected), their weights, regions and list;
+    // the others: a list of one drop, unread.
+    part[5][0] = part[5][1] = part[5][2] = 0.0f;
+    ms_image(&list, part[5], 3, 3, drops ? j->slots : 1, 1);
+    list.b.dimensions = 2;
+    j->drops = &list;
+    j->centres =
+        drops ? ms_input_or(&centres, r, j->centres_clip, r->connected[j->centres_clip], &source, 0)
+              : NULL;
+    if (drops) {
+        ms_image(&weights, part[2], (ptrdiff_t)width * 4, width, height, 4);
+        ms_image_uint(&labels[0], part[3], width, width, height);
+        ms_image_uint(&labels[1], part[4], width, width, height);
+        j->weights = &weights, j->labels[0] = &labels[0], j->labels[1] = &labels[1];
+    }
+    MsImage *const inputs[] = {&source, mask.input, drops ? j->centres : NULL};
+    MsImage *const between[] = {ms_mask_between(&mask),    j->filter ? &levels : NULL,
+                                drops ? &weights : NULL,   drops ? &labels[0] : NULL,
+                                drops ? &labels[1] : NULL, &list};
     const int ok = ms_run(ms_kaleido_run, j, inputs, ARRAY_SIZE(inputs), between,
                           ARRAY_SIZE(between), &output, r->info, r->err, r->err_size);
     free(block);

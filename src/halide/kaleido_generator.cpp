@@ -34,7 +34,8 @@ Expr degrees(Expr dy, Expr dx) {
 // pixel i covering [i, i + 1]), blended with the pixel's own by Kaleido Amount, folded into
 // the frame as MS_Distort's warp folds (distort.h wrap, at pixel centres: Reflect, Tile, or No:
 // nothing read outside), read by its Reader (the Filter's levels from how fast the place
-// changes), mixed over the Source by the mask value.
+// changes), mixed over the Source by the mask value (or, `mask_moves`, the move from the pixel
+// scaled by it).
 template <typename T> class KaleidoWarp : public Generator<T> {
   public:
     GeneratorInput<Buffer<float, 3>> source{"source"};
@@ -50,11 +51,13 @@ template <typename T> class KaleidoWarp : public Generator<T> {
 
   protected:
     // (`output`: the derived generator's, declared after all its Inputs)
-    void finish(GeneratorOutput<Buffer<float, 3>> &output, Expr ux, Expr uy) {
+    void finish(GeneratorOutput<Buffer<float, 3>> &output, Expr ux, Expr uy,
+                bool mask_moves = false) {
         Expr width = source.width(), height = source.height();
         Expr w = cast<float>(width), h = cast<float>(height);
-        ux = cast<float>(x) + 0.5f + amount * (ux - (cast<float>(x) + 0.5f));
-        uy = cast<float>(y) + 0.5f + amount * (uy - (cast<float>(y) + 0.5f));
+        Expr a = mask_moves ? amount * mask_value(x, y) : Expr(amount);
+        ux = cast<float>(x) + 0.5f + a * (ux - (cast<float>(x) + 0.5f));
+        uy = cast<float>(y) + 0.5f + a * (uy - (cast<float>(y) + 0.5f));
         const ms_distort::Wrapped px_ = ms_distort::wrap(ux - 0.5f, 0.0f, w, wrap_x);
         const ms_distort::Wrapped py_ = ms_distort::wrap(uy - 0.5f, 0.0f, h, wrap_y);
         Expr sx = px_.s, sy = py_.s;
@@ -78,7 +81,7 @@ template <typename T> class KaleidoWarp : public Generator<T> {
             ms_distort::footprint(rate(place(x, yt)[0] - place(x, yb)[0], w) * hy,
                                   rate(place(x, yt)[1] - place(x, yb)[1], h) * hy));
         Expr read = select(px_.inside && py_.inside, reader.read_at(sx, sy, lod_x, lod_y, c), 0.0f);
-        Expr s = source(x, y, c), mk = mask_value(x, y);
+        Expr s = source(x, y, c), mk = mask_moves ? Expr(1.0f) : mask_value(x, y);
         output(x, y, c) = s + (read - s) * mk;
 
         ms::interleaved(source);
@@ -199,13 +202,20 @@ class KaleidoTiles : public KaleidoWarp<KaleidoTiles> {
 //          by -Rotate, less Shift Orig
 //   waves: Center + z q + the sum of two waves: wave w moves the place by its amplitude (a
 //          vector, pixels) x sin(its wave vector . z q - its phase) (MS_WarpWaves2)
-enum class Map { polar, fisheye, waves };
+//   drops: Center + z q + the sum of the drops (MS_WarpDrops): drop i (the list's centre c,
+//          weight w) moves the place by d = (the pixel - c) turned by -Rotate, its y over Rel
+//          Height, times -amplitude w sin(k |d| - phase) / |d| x fade(|d|): fade the inner
+//          ease in x the outer ease out, each a quadratic ease over [radius - softness / 2,
+//          radius + softness / 2]; the mask scales the move
+enum class Map { polar, fisheye, waves, drops };
 class PlaceWarp : public KaleidoWarp<PlaceWarp> {
   public:
-    GeneratorParam<Map> map{
-        "map",
-        Map::polar,
-        {{"polar", Map::polar}, {"fisheye", Map::fisheye}, {"waves", Map::waves}}};
+    GeneratorParam<Map> map{"map",
+                            Map::polar,
+                            {{"polar", Map::polar},
+                             {"fisheye", Map::fisheye},
+                             {"waves", Map::waves},
+                             {"drops", Map::drops}}};
     Input<float> repeats{"repeats"};                             // polar: Angle Repeats
     Input<float> stretch_x{"stretch_x"}, stretch_y{"stretch_y"}; // polar
     Input<float> inner{"inner"}, outer{"outer"};                 // polar: the radii (pixels)
@@ -214,6 +224,12 @@ class PlaceWarp : public KaleidoWarp<PlaceWarp> {
     // waves: each wave's wave vector (radians per pixel), amplitude (pixels) and phase
     Input<float> a_kx{"a_kx"}, a_ky{"a_ky"}, a_x{"a_x"}, a_y{"a_y"}, a_phase{"a_phase"};
     Input<float> b_kx{"b_kx"}, b_ky{"b_ky"}, b_x{"b_x"}, b_y{"b_y"}, b_phase{"b_phase"};
+    // drops: the list (drops_generator.cpp; x, y, weight per drop), the amplitude (pixels per
+    // weight), wavenumber (radians per pixel), phase, 1 / Rel Height, the softnesses (the
+    // radii: inner, outer)
+    Input<Buffer<float, 2>> drops{"drops"};
+    Input<float> drop_amp{"drop_amp"}, drop_k{"drop_k"}, drop_phase{"drop_phase"};
+    Input<float> drop_aspect{"drop_aspect"}, inner_soft{"inner_soft"}, outer_soft{"outer_soft"};
     Output<Buffer<float, 3>> output{"output"};
 
     void generate() {
@@ -232,6 +248,35 @@ class PlaceWarp : public KaleidoWarp<PlaceWarp> {
             Expr a = sin(a_kx * qx + a_ky * qy - a_phase), b = sin(b_kx * qx + b_ky * qy - b_phase);
             ux = cx + qx + a * a_x + b * b_x;
             uy = cy + qy + a * a_y + b * b_y;
+        } else if (map == Map::drops) {
+            Func moves("moves");
+            moves(x, y) = {0.0f, 0.0f};
+            RDom i(0, drops.dim(1).extent(), "i");
+            Expr dx = cast<float>(x) + 0.5f - drops(0, i), dy = cast<float>(y) + 0.5f - drops(1, i);
+            const float deg = 3.14159265358979f / 180.0f;
+            Expr cr = cos(rotate * deg), sr = sin(rotate * deg);
+            Expr u = cr * dx + sr * dy, v = (cr * dy - sr * dx) * drop_aspect;
+            Expr r = sqrt(u * u + v * v);
+            auto ease = [](Expr t) {
+                t = clamp(t, 0.0f, 1.0f);
+                return select(t < 0.5f, 2.0f * t * t, 1.0f - 2.0f * (1.0f - t) * (1.0f - t));
+            };
+            Expr fade = ease((r - (inner - 0.5f * inner_soft)) / inner_soft) *
+                        (1.0f - ease((r - (outer - 0.5f * outer_soft)) / outer_soft));
+            Expr f = -drop_amp * drops(2, i) * fade * sin(drop_k * r - drop_phase) / max(r, 1e-6f);
+            moves(x, y) = {moves(x, y)[0] + f * u, moves(x, y)[1] + f * v};
+            ux = cx + zoom * px + moves(x, y)[0];
+            uy = cy + zoom * py + moves(x, y)[1];
+            Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
+            moves.compute_root();
+            if (get_target().has_gpu_feature()) {
+                moves.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
+                moves.update().gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
+            } else {
+                moves.vectorize(x, 8).parallel(y, 4);
+                moves.update().vectorize(x, 8).parallel(y, 4);
+            }
+            drops.dim(0).set_bounds(0, 3);
         } else {
             Expr u2 = (px * px + py * py) / (0.25f * w * w);
             Expr g = zoom * (1.0f + strength * u2) / (1.0f + max(strength, 0.0f));
@@ -240,7 +285,7 @@ class PlaceWarp : public KaleidoWarp<PlaceWarp> {
             ux = cx + g * (cr * px - sr * py) - shift_x;
             uy = cy + g * (sr * px + cr * py) - shift_y;
         }
-        finish(output, ux, uy);
+        finish(output, ux, uy, map == Map::drops);
     }
 };
 

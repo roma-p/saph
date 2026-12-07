@@ -168,3 +168,4 @@ WarpFishEye | MS_WarpFishEye |
 WarpPuff | MS_WarpPuff |
 WarpWaves2 | MS_WarpWaves2 |
 DistortBlur | MS_DistortBlur |
+WarpDrops | MS_WarpDrops |

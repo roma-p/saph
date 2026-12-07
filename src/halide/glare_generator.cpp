@@ -6,7 +6,8 @@
 //                         polygons, waves) or ray lines
 //   ms_glare_label_init   the spots: each pixel of the thresholded image above 0 labelled
 //                         with its own index (y x width + x), the others none() (the largest)
-//   ms_glare_label_round  one round of the connected regions (8 neighbours): the smallest
+//   ms_glare_label_round  one round of the connected regions (8 neighbours; MS_WarpDrops'
+//                         centres: 4, `neighbours`): the smallest
 //                         label around, then followed twice (label of the pixel the label
 //                         names); after enough rounds each region holds its first pixel's
 //                         index
@@ -115,6 +116,7 @@ class GlareLabelInit : public Generator<GlareLabelInit> {
 
 class GlareLabelRound : public Generator<GlareLabelRound> {
   public:
+    GeneratorParam<int> neighbours{"neighbours", 8}; // 8, or 4 (the sides only)
     Input<Buffer<uint32_t, 2>> labels{"labels"};
     Output<Buffer<uint32_t, 2>> out{"out"};
 
@@ -125,7 +127,7 @@ class GlareLabelRound : public Generator<GlareLabelRound> {
         Expr m = at(x, y);
         for (int dy = -1; dy <= 1; ++dy)
             for (int dx = -1; dx <= 1; ++dx)
-                if (dx || dy)
+                if ((dx || dy) && (neighbours == 8 || !(dx && dy)))
                     m = min(m, at(x + dx, y + dy)); // none() is the largest
         // Followed twice: the label of the pixel it names.
         auto follow = [&](Expr l) {

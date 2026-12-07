@@ -219,6 +219,12 @@ ms_kernel(kaleido_tiles GENERATOR ms_kaleido_tiles CPU GPU)
 ms_kernel(place_warp_polar GENERATOR ms_place_warp PARAMS map=polar CPU GPU)
 ms_kernel(place_warp_fisheye GENERATOR ms_place_warp PARAMS map=fisheye CPU GPU)
 ms_kernel(place_warp_waves GENERATOR ms_place_warp PARAMS map=waves CPU GPU)
+ms_kernel(place_warp_drops GENERATOR ms_place_warp PARAMS map=drops CPU GPU)
+# MS_WarpDrops' centres: the weights, Glare's regions with 4 neighbours, the list.
+foreach(name drops_weights drops_centres)
+  ms_kernel(${name} GENERATOR ms_${name} CPU GPU)
+endforeach()
+ms_kernel(drops_label_round GENERATOR ms_glare_label_round PARAMS neighbours=4 CPU GPU)
 # MS_SoftFocus.
 ms_kernel(softfocus GENERATOR ms_softfocus CPU GPU)
 # MS_TVDamage: the reception, the orthicon's bright parts, the screen, the picture's end.

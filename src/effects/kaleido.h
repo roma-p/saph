@@ -17,8 +17,12 @@ enum {
     MS_KALEIDO_TILES,
     MS_WARP_POLAR,
     MS_WARP_FISHEYE,
-    MS_WARP_WAVES
+    MS_WARP_WAVES,
+    MS_WARP_DROPS
 };
+
+// MS_WarpDrops: at most this many drops (Max Centers).
+#define MS_DROPS_MAX 100
 
 typedef struct {
     int kind;
@@ -34,6 +38,14 @@ typedef struct {
     float inner, outer, strength;
     // MS_WarpWaves2: each wave's wave vector (radians per pixel), amplitude (pixels), phase
     float wave[2][5]; // kx, ky, x, y, phase
+    // MS_WarpDrops (src/halide/drops_generator.cpp): the Centers' clip (the Mask the next one;
+    // the Source stands in for it unconnected), Threshold Cntrs, Max Centers, the drops'
+    // amplitude (pixels per weight), wavenumber (radians per pixel), phase, 1 / Rel Height,
+    // the radii (inner, outer) and their softnesses; Rotate Rel H in `rotate`, Z Dist in
+    // `zoom`
+    int centres_clip, slots, rounds;
+    float threshold, drop_amp, drop_k, drop_phase, drop_aspect, inner_soft, outer_soft;
+    MsImage *centres, *weights, *labels[2], *drops; // (set by ms_kaleido_render)
 } MsKaleidoJob;
 
 // The kernels of `j` on `api` (an ms_run function).

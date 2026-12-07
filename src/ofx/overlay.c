@@ -177,7 +177,21 @@ typedef struct {
     double c[2];       // its centre
     double r, rx, ry;  // its length, across and up
     double a[2], b[2]; // the points `point` and `point2`
+    double u[2];       // its x axis (turned by `turn`; its y axis: (-u[1], u[0]))
 } Shape;
+
+// A shape's point at (x, y) along its axes from its centre.
+static void shape_point(const Shape *s, double x, double y, double out[2]) {
+    out[0] = s->c[0] + x * s->u[0] - y * s->u[1];
+    out[1] = s->c[1] + x * s->u[1] + y * s->u[0];
+}
+
+// The offset of `at` from the shape's centre along its axes.
+static void shape_local(const Shape *s, const double at[2], double out[2]) {
+    const double dx = at[0] - s->c[0], dy = at[1] - s->c[1];
+    out[0] = dx * s->u[0] + dy * s->u[1];
+    out[1] = dy * s->u[0] - dx * s->u[1];
+}
 
 static int shape_at(const Ctx *c, const MsOverlay *o, Shape *s) {
     memset(s, 0, sizeof *s);
@@ -196,9 +210,15 @@ static int shape_at(const Ctx *c, const MsOverlay *o, Shape *s) {
         s->c[0] = c->middle[0];
         s->c[1] = c->middle[1];
     }
-    s->r = (o->factor != 0.0 ? o->factor : 1.0) * get(c, o->size, 1.0) * get(c, o->scale, 1.0);
+    const double factor = o->factor != 0.0 ? o->factor : 1.0, size = get(c, o->size, 1.0);
+    s->r =
+        (o->per_width ? factor * c->extent[0] / (fabs(size) > 1e-9 ? size : 1e-9) : factor * size) *
+        get(c, o->scale, 1.0);
     s->rx = s->r * get(c, o->rel_x, 1.0);
     s->ry = s->r * get(c, o->rel_y, 1.0);
+    const double turn = get(c, o->turn, 0.0) * PI / 180.0;
+    s->u[0] = cos(turn);
+    s->u[1] = sin(turn);
     return 1;
 }
 
@@ -249,9 +269,10 @@ static void line(const Pen *p, double x0, double y0, double x1, double y1) {
     draw_points(p, GL_LINES, pts, 2);
 }
 
-// An ellipse (rx, ry canonical), or a circle of `pixels` on the screen when rx is 0.
-static void ellipse(const Pen *p, const double c[2], double rx, double ry, double pixels,
-                    GLenum mode) {
+// An ellipse (rx, ry canonical, along the axes u and its normal), or a circle of `pixels` on
+// the screen when rx is 0.
+static void ellipse_turned(const Pen *p, const double c[2], double rx, double ry, const double u[2],
+                           double pixels, GLenum mode) {
     enum { N = 128 };
     OfxPointD pts[N];
     if (pixels > 0.0) {
@@ -259,11 +280,17 @@ static void ellipse(const Pen *p, const double c[2], double rx, double ry, doubl
         ry = pixels * p->c->pixel[1];
     }
     for (int i = 0; i < N; ++i) {
-        const double a = 2.0 * PI * i / N;
-        pts[i].x = c[0] + rx * cos(a);
-        pts[i].y = c[1] + ry * sin(a);
+        const double a = 2.0 * PI * i / N, x = rx * cos(a), y = ry * sin(a);
+        pts[i].x = c[0] + x * u[0] - y * u[1];
+        pts[i].y = c[1] + x * u[1] + y * u[0];
     }
     draw_points(p, mode, pts, N);
+}
+
+static void ellipse(const Pen *p, const double c[2], double rx, double ry, double pixels,
+                    GLenum mode) {
+    static const double along_x[2] = {1.0, 0.0};
+    ellipse_turned(p, c, rx, ry, along_x, pixels, mode);
 }
 
 // A double arrow across (ux, uy) (a unit vector) through (x, y), sized on the screen.
@@ -297,14 +324,16 @@ static void draw_shape(const Pen *p, const MsOverlay *o, const Shape *s, int lit
     set_colour(p, lit ? LIT : o->colour);
     switch (o->kind) {
     case MS_OVERLAY_ELLIPSE:
-        ellipse(p, s->c, s->rx, s->ry, 0.0, GL_LINE_LOOP);
+        ellipse_turned(p, s->c, s->rx, s->ry, s->u, 0.0, GL_LINE_LOOP);
         break;
     case MS_OVERLAY_ARROW_X:
-        arrow(p, s->c[0] + s->rx, s->c[1], 1.0, 0.0);
+    case MS_OVERLAY_ARROW_Y: {
+        const int x = o->kind == MS_OVERLAY_ARROW_X;
+        double at[2];
+        shape_point(s, x ? s->rx : 0.0, x ? 0.0 : s->ry, at);
+        arrow(p, at[0], at[1], x ? s->u[0] : -s->u[1], x ? s->u[1] : s->u[0]);
         break;
-    case MS_OVERLAY_ARROW_Y:
-        arrow(p, s->c[0], s->c[1] + s->ry, 0.0, 1.0);
-        break;
+    }
     case MS_OVERLAY_RAY:
         line(p, s->c[0] - s->r * o->dir[0], s->c[1] - s->r * o->dir[1], s->c[0] + s->r * o->dir[0],
              s->c[1] + s->r * o->dir[1]);
@@ -392,7 +421,13 @@ static double segment_distance(const double p[2], const double a[2], const doubl
 static double distance(const Ctx *c, const MsOverlay *o, const Shape *s, const double at[2],
                        int *part) {
     const double sx = c->pixel[0], sy = c->pixel[1];
-    const double p[2] = {(at[0] - s->c[0]) / sx, (at[1] - s->c[1]) / sy}; // from the centre
+    double local[2];
+    shape_local(s, at, local);
+    // from the centre (an ELLIPSE and its arrows: along the shape's axes)
+    const int turned = o->kind == MS_OVERLAY_ELLIPSE || o->kind == MS_OVERLAY_ARROW_X ||
+                       o->kind == MS_OVERLAY_ARROW_Y;
+    const double p[2] = {(turned ? local[0] : at[0] - s->c[0]) / sx,
+                         (turned ? local[1] : at[1] - s->c[1]) / sy};
     const double from_centre = sqrt(p[0] * p[0] + p[1] * p[1]);
     *part = 0;
     switch (o->kind) {
@@ -554,20 +589,24 @@ static void drag_to(const Ctx *c, const MsOverlay *o, const double at[2]) {
     case MS_OVERLAY_ELLIPSE: { // the ellipse through the pen
         if (fabs(s->rx) < 1e-9 || fabs(s->ry) < 1e-9)
             return;
-        const double x0 = (state.pen[0] - s->c[0]) / s->rx, y0 = (state.pen[1] - s->c[1]) / s->ry;
-        const double x1 = (at[0] - s->c[0]) / s->rx, y1 = (at[1] - s->c[1]) / s->ry;
+        double l0[2], l1[2];
+        shape_local(s, state.pen, l0);
+        shape_local(s, at, l1);
+        const double x0 = l0[0] / s->rx, y0 = l0[1] / s->ry;
+        const double x1 = l1[0] / s->rx, y1 = l1[1] / s->ry;
         const double q0 = sqrt(x0 * x0 + y0 * y0), q1 = sqrt(x1 * x1 + y1 * y1);
-        if (q0 > 1e-6)
-            set(c, scaled(o), state.value * q1 / q0);
+        // (per_width: the value is the inverse of the size)
+        if (q0 > 1e-6 && (!o->per_width || q1 > 1e-6))
+            set(c, scaled(o), o->per_width ? state.value * q0 / q1 : state.value * q1 / q0);
         break;
     }
-    case MS_OVERLAY_ARROW_X:
+    case MS_OVERLAY_ARROW_X: // (the pen's move along the shape's axes)
         if (fabs(s->r) > 1e-9)
-            set(c, o->rel_x, state.value + dx / s->r);
+            set(c, o->rel_x, state.value + (dx * s->u[0] + dy * s->u[1]) / s->r);
         break;
     case MS_OVERLAY_ARROW_Y:
         if (fabs(s->r) > 1e-9)
-            set(c, o->rel_y, state.value + dy / s->r);
+            set(c, o->rel_y, state.value + (dy * s->u[0] - dx * s->u[1]) / s->r);
         break;
     case MS_OVERLAY_RAY: { // the ray's end on the pen, along the ray
         const double d2 = o->dir[0] * o->dir[0] + o->dir[1] * o->dir[1];

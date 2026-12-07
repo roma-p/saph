@@ -184,7 +184,9 @@ typedef struct MsRender {
 // Parameters are named; NULL leaves one out. Lengths are pixels of the frame. A shape is
 // drawn around its centre: the POINT `point` (with `point2`: halfway between the two), or
 // the middle of the Source's frame without one. Its length r = factor x size x scale
-// (factor 0: 1, scale NULL: 1); rel_x and rel_y stretch it across and up.
+// (factor 0: 1, scale NULL: 1; `per_width`: factor x the frame's width / size instead of
+// factor x size); rel_x and rel_y stretch it across and up; `turn` (an ANGLE parameter, or
+// NULL) turns an ELLIPSE and its ARROW_X, ARROW_Y round the centre.
 typedef enum {
     // An ellipse, radii r x rel_x and r x rel_y. Drags `scale` (else `size`): the ellipse
     // follows the pen.
@@ -217,6 +219,8 @@ typedef struct {
     const char *size, *scale, *rel_x, *rel_y;
     double factor;
     double dir[2]; // RAY: its direction (from the centre to the end where r = 1)
+    const char *turn;
+    int per_width;
 } MsOverlay;
 
 typedef struct {

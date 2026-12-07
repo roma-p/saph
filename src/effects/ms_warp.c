@@ -5,6 +5,7 @@
 //     clockwise), y = (|q| - Inner Radius) H / (Outer Radius - Inner Radius)
 //   - MS_WarpFishEye: the Source at Center + Z Dist (1 + Amount u^2) / (1 + max(Amount, 0)) x
 //     (the pixel - Center), u its distance over W / 2, turned by -Rotate, less Shift Orig
+//   - MS_WarpWaves2, MS_WarpDrops: below
 // Wrap X / Y, the Filter, the Crops and the mask as MS_Distort's warp (warp.h).
 
 #include <math.h>
@@ -13,6 +14,7 @@
 #include "common/effect.h"
 #include "common/mask.h"
 #include "effects/kaleido.h"
+#include "effects/pixels.h"
 #include "effects/warp.h"
 
 static const MsClip clips[] = {
@@ -477,4 +479,220 @@ const MsEffect ms_warpwaves2_effect = {
     .render = render_waves,
     .varying = waves_varying,
     .varying_params = waves_varying_params,
+};
+
+// ---------------------------------------------------------------- MS_WarpDrops
+
+// Ripples from the bright spots of the Centers input (the Source's, unconnected): its pixels
+// of luma l above Threshold Cntrs weigh l from 1 up, (l - Threshold) / (1 - Threshold) below;
+// each region of them (sides touching) is a drop at its weights' centroid, the first Max
+// Centers from the bottom row up (src/halide/drops_generator.cpp). Drop of weight w at c
+// moves the place of pixel p (Z Dist x (p - the frame's centre), from the centre) by d (p - c
+// turned by -Rotate Rel H, its y over Rel Height) x -Amplitude x 500 w / W sin(2 pi (2
+// Frequency / W) |d| - 2 pi (Phase Start + Phase Speed x seconds)) / |d|, eased in over
+// Inner Radius -+ Inner Softness / 2 and out over Outer Radius -+ Outer Softness / 2
+// (quadratic eases); the Mask scales the move.
+static const MsClip drops_clips[] = {
+    {"Source", "Source", 0.0f, 0, 0},
+    {"Centers", "Centers", 0.0f, 1, 0},
+    {"Mask", "Mask", 0.0f, 1, 1},
+};
+enum { DROPS_CENTERS = 1 };
+enum {
+    D_AMPLITUDE,
+    D_FREQUENCY,
+    D_REL_HEIGHT,
+    D_ROTATE_REL_H,
+    D_THRESHOLD,
+    D_MAX_CENTERS,
+    D_PHASE_START,
+    D_PHASE_SPEED,
+    D_INNER_RADIUS,
+    D_INNER_SOFTNESS,
+    D_OUTER_RADIUS,
+    D_OUTER_SOFTNESS,
+    D_Z_DIST,
+    D_WRAP_X,
+    D_WRAP_Y,
+    D_FILTER,
+    D_BLUR_MASK,
+    D_INVERT_MASK,
+    D_MASK_USE,
+    D_CROP_LEFT, // right, top, bottom
+    D_SHOW_FREQUENCY = D_CROP_LEFT + 4,
+    D_SHOW_OUTER_RADIUS,
+    D_SHOW_INNER_RADIUS,
+    D_SHOW_ROTATE_REL_H,
+};
+#define DROPS_RADIUS(id, n, l, h, d, lo, dm)                                                       \
+    [id] = {.type = MS_PARAM_WIDTH,                                                                \
+            .name = (n),                                                                           \
+            .label = (l),                                                                          \
+            .hint = (h),                                                                           \
+            .def = (d),                                                                            \
+            .min = (lo),                                                                           \
+            .max = MS_UNBOUNDED,                                                                   \
+            .display_max = (dm)}
+static const MsParam drops_params[] = {
+    [D_AMPLITUDE] = {.type = MS_PARAM_DOUBLE,
+                     .name = "amplitude",
+                     .label = "Amplitude",
+                     .hint = "How far the drops' ripples move the Source.",
+                     .def = 1.0,
+                     .min = 0.0,
+                     .max = MS_UNBOUNDED,
+                     .display_max = 5.0},
+    [D_FREQUENCY] = {.type = MS_PARAM_DOUBLE,
+                     .name = "frequency",
+                     .label = "Frequency",
+                     .hint = "How many ripples across the frame.",
+                     .def = 8.0,
+                     .min = 0.0,
+                     .max = MS_UNBOUNDED,
+                     .display_min = 1.0,
+                     .display_max = 50.0},
+    [D_REL_HEIGHT] = {.type = MS_PARAM_DOUBLE,
+                      .name = "rel_height",
+                      .label = "Rel Height",
+                      .hint = "Stretches the ripples up (below 1: squashes them).",
+                      .def = 1.0,
+                      .min = 0.01,
+                      .max = MS_UNBOUNDED,
+                      .display_min = 0.1,
+                      .display_max = 5.0},
+    ANGLE_PARAM(D_ROTATE_REL_H, "rotate_rel_h", "Rotate Rel H",
+                "Turns the direction Rel Height stretches the ripples."),
+    [D_THRESHOLD] = {.type = MS_PARAM_DOUBLE,
+                     .name = "threshold_cntrs",
+                     .label = "Threshold Cntrs",
+                     .hint = "The Centers' spots brighter than this start drops.",
+                     .def = 0.6,
+                     .min = 0.0,
+                     .max = 1.0,
+                     .display_max = 1.0},
+    [D_MAX_CENTERS] = {.type = MS_PARAM_DOUBLE,
+                       .name = "max_centers",
+                       .label = "Max Centers",
+                       .hint = "At most this many drops (the lowest spots first).",
+                       .def = 20.0,
+                       .min = 1.0,
+                       .max = MS_DROPS_MAX,
+                       .display_min = 1.0,
+                       .display_max = MS_DROPS_MAX},
+    [D_PHASE_START] = {.type = MS_PARAM_DOUBLE,
+                       .name = "phase_start",
+                       .label = "Phase Start",
+                       .hint = "Moves the ripples outwards (1: a whole ripple).",
+                       .display_min = -5.0,
+                       .display_max = 5.0},
+    [D_PHASE_SPEED] = {.type = MS_PARAM_DOUBLE,
+                       .name = "phase_speed",
+                       .label = "Phase Speed",
+                       .hint = "How many ripples move outwards per second.",
+                       .display_min = -5.0,
+                       .display_max = 5.0},
+    DROPS_RADIUS(D_INNER_RADIUS, "inner_radius", "Inner Radius",
+                 "No ripples within this distance of a drop.", 0.0, 0.0, 0.5),
+    DROPS_RADIUS(D_INNER_SOFTNESS, "inner_softness", "Inner Softness",
+                 "How gradually the ripples start round the Inner Radius.", 0.05, 0.0014, 0.5),
+    DROPS_RADIUS(D_OUTER_RADIUS, "outer_radius", "Outer Radius",
+                 "No ripples beyond this distance of a drop.", 0.25, 0.0, 1.0),
+    DROPS_RADIUS(D_OUTER_SOFTNESS, "outer_softness", "Outer Softness",
+                 "How gradually the ripples end round the Outer Radius.", 0.25, 0.0028, 0.5),
+    [D_Z_DIST] = {.type = MS_PARAM_DOUBLE,
+                  .name = "z_dist",
+                  .label = "Z Dist",
+                  .hint = "Zooms out of the Source.",
+                  .def = 1.0,
+                  .min = 0.01,
+                  .max = MS_UNBOUNDED,
+                  .display_min = 0.1,
+                  .display_max = 5.0},
+    [D_WRAP_X] = MS_PARAM_WRAP_X(0),
+    [D_WRAP_Y] = MS_PARAM_WRAP_Y(0),
+    [D_FILTER] = MS_PARAM_WARP_FILTER(0),
+    MASK_PARAMS(D_MASK_USE, D_BLUR_MASK, D_INVERT_MASK),
+    CROP_PARAMS(D_CROP_LEFT),
+    MS_SHOW(D_SHOW_FREQUENCY, "ShowFrequency", "Show Frequency"),
+    MS_SHOW(D_SHOW_OUTER_RADIUS, "ShowOuterRadius", "Show Outer Radius"),
+    MS_SHOW(D_SHOW_INNER_RADIUS, "ShowInnerRadius", "Show Inner Radius"),
+    MS_SHOW(D_SHOW_ROTATE_REL_H, "ShowRotateRelH", "Show Rotate Rel H"),
+};
+
+static int render_drops(const MsRender *r) {
+    const double *v = r->values;
+    const double w = fmax(r->frame_width, 1.0), pi = 3.14159265358979323846;
+    const double phase = v[D_PHASE_START] + v[D_PHASE_SPEED] * r->time / 24.0;
+    MsKaleidoJob j = {.kind = MS_WARP_DROPS,
+                      .filter = v[D_FILTER] != 0,
+                      .wrap_x = (int)v[D_WRAP_X],
+                      .wrap_y = (int)v[D_WRAP_Y],
+                      .crop = {(float)v[D_CROP_LEFT], (float)v[D_CROP_LEFT + 1],
+                               (float)v[D_CROP_LEFT + 3], (float)v[D_CROP_LEFT + 2]},
+                      .cx = (float)(0.5 * r->frame_width),
+                      .cy = (float)(0.5 * r->frame_height),
+                      .amount = 1.0f,
+                      .zoom = (float)v[D_Z_DIST],
+                      .rotate = (float)v[D_ROTATE_REL_H],
+                      .inner = (float)v[D_INNER_RADIUS],
+                      .outer = (float)v[D_OUTER_RADIUS],
+                      .centres_clip = DROPS_CENTERS,
+                      .slots = (int)fmin(fmax(floor(v[D_MAX_CENTERS] + 0.5), 1.0), MS_DROPS_MAX),
+                      .rounds = ms_regions_rounds(r->width, r->height),
+                      .threshold = (float)v[D_THRESHOLD],
+                      // (500 / W: a pixel of the Centers weighs as much at any size)
+                      .drop_amp = (float)(v[D_AMPLITUDE] * 500.0 / w),
+                      .drop_k = (float)(2.0 * pi * 2.0 * v[D_FREQUENCY] / w),
+                      .drop_phase = (float)(2.0 * pi * (phase - floor(phase))),
+                      .drop_aspect = (float)(1.0 / fmax(v[D_REL_HEIGHT], 1e-6)),
+                      .inner_soft = (float)fmax(v[D_INNER_SOFTNESS], 1e-6),
+                      .outer_soft = (float)fmax(v[D_OUTER_SOFTNESS], 1e-6)};
+    return ms_kaleido_render(r, &j, v[D_MASK_USE], v[D_INVERT_MASK], v[D_BLUR_MASK]);
+}
+
+// The ripples move over time with a Phase Speed.
+static int drops_varying(const double *v) { return v[D_PHASE_SPEED] != 0; }
+static const char *const drops_varying_params[] = {"phase_speed", NULL};
+
+// The viewer, round the frame's centre, each ellipse Rel Height high and turned by Rotate Rel
+// H: the outer radius (green), the inner one (red), a ripple's length (W / 2 Frequency,
+// orange) with Rel Height's arrow, Rotate Rel H's.
+#define DROPS_ELLIPSE(sh, sz, f, pw, ...)                                                          \
+    {.kind = MS_OVERLAY_ELLIPSE,                                                                   \
+     .colour = __VA_ARGS__,                                                                        \
+     .show = (sh),                                                                                 \
+     .size = (sz),                                                                                 \
+     .rel_y = "rel_height",                                                                        \
+     .factor = (f),                                                                                \
+     .turn = "rotate_rel_h",                                                                       \
+     .per_width = (pw)}
+static const MsOverlay drops_overlay[] = {
+    DROPS_ELLIPSE("ShowOuterRadius", "outer_radius", 0.0, 0, MS_OVERLAY_GREEN),
+    DROPS_ELLIPSE("ShowInnerRadius", "inner_radius", 0.0, 0, MS_OVERLAY_RED),
+    DROPS_ELLIPSE("ShowFrequency", "frequency", 0.5, 1, MS_OVERLAY_ORANGE),
+    {.kind = MS_OVERLAY_ARROW_Y,
+     .colour = MS_OVERLAY_ORANGE,
+     .show = "ShowFrequency",
+     .size = "frequency",
+     .rel_y = "rel_height",
+     .factor = 0.5,
+     .turn = "rotate_rel_h",
+     .per_width = 1},
+    {.kind = MS_OVERLAY_ANGLE,
+     .colour = MS_OVERLAY_ORANGE,
+     .show = "ShowRotateRelH",
+     .size = "rotate_rel_h"},
+};
+
+const MsEffect ms_warpdrops_effect = {
+    .id = MS_ID("WarpDrops"),
+    .label = "MS_WarpDrops",
+    .description = "Ripples spreading from the bright spots of the Centers input, as drops on "
+                   "water.",
+    MS_CLIPS(drops_clips),
+    MS_PARAMS(drops_params),
+    .render = render_drops,
+    .varying = drops_varying,
+    .varying_params = drops_varying_params,
+    MS_OVERLAYS(drops_overlay),
 };
