@@ -204,6 +204,9 @@ ms_kernel(pixel_sort_down GENERATOR ms_pixel_sort_down CPU GPU)
 ms_kernel(flicker_match GENERATOR ms_flicker_match CPU GPU)
 # MS_Flicker: the gains of the frame, the image.
 ms_kernel(flicker GENERATOR ms_flicker CPU GPU)
+# MS_Emboss and MS_EmbossShiny: their light (emboss.h).
+ms_kernel(emboss GENERATOR ms_emboss CPU GPU)
+ms_kernel(emboss_shiny GENERATOR ms_emboss PARAMS light=shiny CPU GPU)
 # MS_SoftFocus.
 ms_kernel(softfocus GENERATOR ms_softfocus CPU GPU)
 # MS_TVDamage: the reception, the orthicon's bright parts, the screen, the picture's end.

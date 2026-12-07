@@ -105,3 +105,9 @@ TVDamage turn_off=0.1 fish_eye=3 downsample=0 invert_mask=1 --half --pad 3
 SoftFocus
 SoftFocus !Mask soft_width=0.05 width_rel_x=2 mix_with_blurred=0.3 mix_with_source=0.2 brightness=1.5 offset_darks=-0.3 subpixel=0
 SoftFocus mask_use=1 invert_mask=1 blur_mask=0.02 --half --pad 3
+Emboss
+Emboss !Mask light_dir=0.8,0.2 brightness=1.5 light_color=1,0.7,0.4 bumps_scale=2 bumps_threshold=0.3 bumps_smooth=0.01
+Emboss bumps_smooth=0.004 subpixel_smooth=0 mask_use=1 invert_mask=1 blur_mask=0.01 --half --pad 3
+EmbossShiny
+EmbossShiny !Mask light_dir=0.5,0.5 hilight_brightness=1 hilight_size=0.2 bumps_scale=3 bumps_smooth=0
+EmbossShiny invert_mask=1 light_dir=0.1,0.9 hilight_size=3 --half --pad 3

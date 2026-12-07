@@ -148,3 +148,7 @@ TVDamage half | MS_TVDamage | half
 SoftFocus | MS_SoftFocus |
 SoftFocus wide | MS_SoftFocus | soft_width=0.2
 SoftFocus half | MS_SoftFocus | half
+Emboss | MS_Emboss |
+Emboss smooth | MS_Emboss | bumps_smooth=0.05
+EmbossShiny | MS_EmbossShiny |
+EmbossShiny bumps mask | MS_EmbossShiny | same

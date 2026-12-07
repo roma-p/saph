@@ -62,4 +62,6 @@ Flicker              Flicker
 TVDamage             TVDamage !Mask
 TVDamage_Orthicon    TVDamage !Mask orthicon=1
 SoftFocus            SoftFocus !Mask
+Emboss               Emboss !Mask
+EmbossShiny          EmbossShiny !Mask
 CASES
