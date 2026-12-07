@@ -64,7 +64,7 @@ EFFECTS = {
     "JpegDamage": ("Stylize.S_JpegDamage_v1", "JpegDamage_v1"),
     "PixelSort": ("Stylize.S_PixelSort_v1", "PixelSort_v1"),
     "Mosaic": ("Stylize.S_Mosaic_v1", "Mosaic_v1"),
-    "Kaleido": ("Stylize.S_Kaleido_v1", None),
+    "Kaleido": ("Stylize.S_Kaleido_v1", "Kaleido_v1"),
     "KaleidoPolar": ("Stylize.S_KaleidoPolar_v1", "KaleidoPolar_v1"),
     "KaleidoRadial": ("Stylize.S_KaleidoRadial_v1", "KaleidoRadial_v1"),
     "SoftFocus": ("BlurSharpen.S_SoftFocus_v1", "SoftFocus_v1"),

@@ -69,4 +69,5 @@ EmbossGlass          EmbossGlass !Mask
 TextureNoiseEmboss   TextureNoiseEmboss !Mask
 KaleidoPolar         KaleidoPolar !Mask
 KaleidoRadial        KaleidoRadial !Mask
+Kaleido              Kaleido !Mask
 CASES

@@ -126,3 +126,7 @@ KaleidoPolar center=0.3,0.6 invert_mask=1 --half --pad 3
 KaleidoRadial
 KaleidoRadial !Mask slices=3.5 rotate=20 rotate_kaleido=10 rotate_inside=15 shift_inside=0.4,0.6 wrap=1 filter=0
 KaleidoRadial wrap=0 z_dist=0.5 kaleido_amount=0.5 --half --pad 3
+Kaleido
+Kaleido !Mask Pattern=1 z_dist=3 rotate=20 inside_shift_x=0.05 inside_z_dist=1.5 inside_rotate=15 filter=0 wrap_x=1 wrap_y=0
+Kaleido !Mask Pattern=2 center=0.4,0.6 kaleido_amount=0.7 crop_left=0.1
+Kaleido Pattern=3 invert_mask=1 --half --pad 3

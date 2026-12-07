@@ -30,52 +30,31 @@ Expr degrees(Expr dy, Expr dx) {
 
 } // namespace
 
-class Kaleido : public Generator<Kaleido> {
+// What the kaleidoscopes share: the Source read at an unfolded place (ux, uy: continuous,
+// pixel i covering [i, i + 1]), blended with the pixel's own by Kaleido Amount, folded into
+// the frame as MS_Distort's warp folds (distort.h wrap, at pixel centres: Reflect, Tile, or No:
+// nothing read outside), read by its Reader (the Filter's levels from how fast the place
+// changes), mixed over the Source by the mask value.
+template <typename T> class KaleidoWarp : public Generator<T> {
   public:
-    GeneratorParam<Fold> fold{
-        "fold", Fold::polar, {{"polar", Fold::polar}, {"radial", Fold::radial}}};
-    Input<Buffer<float, 3>> source{"source"};
-    Input<Buffer<float, 2>> mask_value{"mask_value"}; // ms_mask; none: 1 (strides 0)
-    Input<Buffer<float, 3>> levels{"levels"}; // DistortLevels; without the Filter, the Source
-    Input<int> filter{"filter"}, levels_x{"levels_x"}, levels_y{"levels_y"};
-    Input<int> wrap_x{"wrap_x"}, wrap_y{"wrap_y"}; // 0 No, 1 Tile, 2 Reflect
-    Input<float> crop_l{"crop_l"}, crop_r{"crop_r"}, crop_b{"crop_b"}, crop_t{"crop_t"};
-    Input<float> cx{"cx"}, cy{"cy"}; // Center (pixels)
-    Input<float> zoom{"zoom"};       // the source's pixels per pixel: 2 x Z Dist
-    Input<float> rotate{"rotate"};   // degrees
-    Input<float> amount{"amount"};   // Kaleido Amount
-    Input<float> repeats{"repeats"}; // polar: Angle Repeats; radial: Slices
-    Input<float> stretch_x{"stretch_x"}, stretch_y{"stretch_y"}; // polar
-    Input<float> shift_x{"shift_x"},
-        shift_y{"shift_y"};    // polar: y only; radial: the source's centre
-    Input<float> turn{"turn"}; // radial: the source's turn (degrees)
-    Output<Buffer<float, 3>> output{"output"};
+    GeneratorInput<Buffer<float, 3>> source{"source"};
+    GeneratorInput<Buffer<float, 2>> mask_value{"mask_value"}; // ms_mask; none: 1 (strides 0)
+    GeneratorInput<Buffer<float, 3>> levels{
+        "levels"}; // DistortLevels; without the Filter, the Source
+    GeneratorInput<int> filter{"filter"}, levels_x{"levels_x"}, levels_y{"levels_y"};
+    GeneratorInput<int> wrap_x{"wrap_x"}, wrap_y{"wrap_y"}; // 0 No, 1 Tile, 2 Reflect
+    GeneratorInput<float> crop_l{"crop_l"}, crop_r{"crop_r"}, crop_b{"crop_b"}, crop_t{"crop_t"};
+    GeneratorInput<float> cx{"cx"}, cy{"cy"}; // Center (pixels)
+    GeneratorInput<float> rotate{"rotate"};   // degrees
+    GeneratorInput<float> amount{"amount"};   // Kaleido Amount
 
-    void generate() {
+  protected:
+    // (`output`: the derived generator's, declared after all its Inputs)
+    void finish(GeneratorOutput<Buffer<float, 3>> &output, Expr ux, Expr uy) {
         Expr width = source.width(), height = source.height();
         Expr w = cast<float>(width), h = cast<float>(height);
-        Expr px = cast<float>(x) + 0.5f - cx, py = cast<float>(y) + 0.5f - cy;
-        // The unfolded source place (continuous: pixel i covers [i, i + 1]), then blended with
-        // the pixel's own by Kaleido Amount.
-        Expr ux, uy;
-        if (fold == Fold::polar) {
-            Expr qx = px / stretch_x, qy = py / stretch_y;
-            Expr a = degrees(qy, qx) - rotate;
-            a = a - 360.0f * floor(a / 360.0f);
-            ux = w * a * repeats / 360.0f;
-            uy = zoom * sqrt(qx * qx + qy * qy) - shift_y;
-        } else {
-            Expr a = degrees(py, px);
-            Expr half = 180.0f / repeats;
-            Expr folded = half * tri((a - rotate) / half) + turn;
-            Expr r = zoom * sqrt(px * px + py * py), t = folded * (3.14159265358979f / 180.0f);
-            ux = shift_x + r * cos(t);
-            uy = shift_y + r * sin(t);
-        }
         ux = cast<float>(x) + 0.5f + amount * (ux - (cast<float>(x) + 0.5f));
         uy = cast<float>(y) + 0.5f + amount * (uy - (cast<float>(y) + 0.5f));
-        // Folded into the frame as MS_Distort's warp (distort.h wrap, at pixel centres):
-        // Reflect, Tile, or No (nothing read outside)
         const ms_distort::Wrapped px_ = ms_distort::wrap(ux - 0.5f, 0.0f, w, wrap_x);
         const ms_distort::Wrapped py_ = ms_distort::wrap(uy - 0.5f, 0.0f, h, wrap_y);
         Expr sx = px_.s, sy = py_.s;
@@ -108,7 +87,7 @@ class Kaleido : public Generator<Kaleido> {
         mask_value.dim(0).set_stride(Expr());
         Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
         output.bound(c, 0, 4).reorder(c, x, y).unroll(c);
-        if (get_target().has_gpu_feature()) {
+        if (this->get_target().has_gpu_feature()) {
             place.compute_root().gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
             output.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
         } else {
@@ -118,4 +97,99 @@ class Kaleido : public Generator<Kaleido> {
     }
 };
 
+// MS_KaleidoPolar, MS_KaleidoRadial.
+class Kaleido : public KaleidoWarp<Kaleido> {
+  public:
+    GeneratorParam<Fold> fold{
+        "fold", Fold::polar, {{"polar", Fold::polar}, {"radial", Fold::radial}}};
+    Input<float> zoom{"zoom"};       // the source's pixels per pixel: 2 x Z Dist
+    Input<float> repeats{"repeats"}; // polar: Angle Repeats; radial: Slices
+    Input<float> stretch_x{"stretch_x"}, stretch_y{"stretch_y"}; // polar
+    // polar: y only; radial: the source's centre
+    Input<float> shift_x{"shift_x"}, shift_y{"shift_y"};
+    Input<float> turn{"turn"}; // radial: the source's turn (degrees)
+    Output<Buffer<float, 3>> output{"output"};
+
+    void generate() {
+        Expr w = cast<float>(source.width());
+        Expr px = cast<float>(x) + 0.5f - cx, py = cast<float>(y) + 0.5f - cy;
+        Expr ux, uy;
+        if (fold == Fold::polar) {
+            Expr qx = px / stretch_x, qy = py / stretch_y;
+            Expr a = degrees(qy, qx) - rotate;
+            a = a - 360.0f * floor(a / 360.0f);
+            ux = w * a * repeats / 360.0f;
+            uy = zoom * sqrt(qx * qx + qy * qy) - shift_y;
+        } else {
+            Expr a = degrees(py, px);
+            Expr half = 180.0f / repeats;
+            Expr folded = half * tri((a - rotate) / half) + turn;
+            Expr r = zoom * sqrt(px * px + py * py), t = folded * (3.14159265358979f / 180.0f);
+            ux = shift_x + r * cos(t);
+            uy = shift_y + r * sin(t);
+        }
+        finish(output, ux, uy);
+    }
+};
+
+// MS_Kaleido: the plane tiled by mirrors (`pattern`: 0 Triangles, equilateral triangles of
+// inradius `cell` centred on Center, a side at the bottom; 1 Squares, of half side `cell`; 2
+// Diamonds, mirrors x + y and y - x = k cell, a corner at Center; 3 Oct, mirrors x, y = k
+// cell and their squares' diagonals), the pixel (less Center, turned back by Rotate) folded
+// into the tile at the origin; the Source at origin + scale x the folded place (turned by
+// `source_turn`), zoomed about `pivot` by Inside Z Dist, turned about the frame's centre by
+// -Inside Rotate, less Inside Shift.
+class KaleidoTiles : public KaleidoWarp<KaleidoTiles> {
+  public:
+    Input<int> pattern{"pattern"};
+    Input<float> cell{"cell"}, scale{"scale"};
+    Input<float> origin_x{"origin_x"}, origin_y{"origin_y"};
+    Input<float> source_turn{"source_turn"}; // degrees
+    Input<float> inside_zoom{"inside_zoom"}, pivot_x{"pivot_x"}, pivot_y{"pivot_y"};
+    Input<float> inside_turn{"inside_turn"}; // degrees
+    Input<float> inside_x{"inside_x"}, inside_y{"inside_y"};
+    Output<Buffer<float, 3>> output{"output"};
+
+    void generate() {
+        const float deg = 3.14159265358979f / 180.0f;
+        Expr w = cast<float>(source.width()), h = cast<float>(source.height());
+        Expr px = cast<float>(x) + 0.5f - cx, py = cast<float>(y) + 0.5f - cy;
+        Expr cr = cos(-rotate * deg), sr = sin(-rotate * deg);
+        Expr qx = cr * px - sr * py, qy = sr * px + cr * py;
+        Expr u = cell;
+        // Fold t into [lo, lo + n] by mirrors at its ends.
+        auto into = [](Expr t, Expr lo, Expr n) { return lo + n * tri((t - lo) / n); };
+        // Triangles: rounds of folds into the strips of the 3 mirror families (normals at
+        // -90, 30 and 150 degrees: n.p within [-2 cell, cell])
+        Expr tx = qx, ty = qy;
+        for (int round = 0; round < 5; ++round)
+            for (float a : {-90.0f, 30.0f, 150.0f}) {
+                const float nx = std::cos(a * deg), ny = std::sin(a * deg);
+                Expr d = tx * nx + ty * ny, f = into(d, -2.0f * u, 3.0f * u);
+                tx = tx + (f - d) * nx;
+                ty = ty + (f - d) * ny;
+            }
+        // Squares: each axis within [-cell, cell]
+        Expr sx_ = into(qx, -u, 2.0f * u), sy_ = into(qy, -u, 2.0f * u);
+        // Diamonds: (x + y) / sqrt 2 and (y - x) / sqrt 2 within [0, cell / sqrt 2]
+        const float r = std::sqrt(0.5f);
+        Expr da = into((qx + qy) * r, 0.0f, u * r), db = into((qy - qx) * r, 0.0f, u * r);
+        Expr dx_ = (da - db) * r, dy_ = (da + db) * r;
+        // Oct: each axis within [0, cell], then y <= x
+        Expr ox_ = into(qx, 0.0f, u), oy_ = into(qy, 0.0f, u);
+        Expr fx = select(pattern == 0, tx, pattern == 1, sx_, pattern == 2, dx_, max(ox_, oy_));
+        Expr fy = select(pattern == 0, ty, pattern == 1, sy_, pattern == 2, dy_, min(ox_, oy_));
+        Expr ct = cos(source_turn * deg), st = sin(source_turn * deg);
+        Expr ux = origin_x + scale * (ct * fx - st * fy),
+             uy = origin_y + scale * (st * fx + ct * fy);
+        ux = pivot_x + (ux - pivot_x) * inside_zoom;
+        uy = pivot_y + (uy - pivot_y) * inside_zoom;
+        Expr ci = cos(-inside_turn * deg), si = sin(-inside_turn * deg);
+        Expr vx = ux - 0.5f * w, vy = uy - 0.5f * h;
+        finish(output, 0.5f * w + ci * vx - si * vy - inside_x,
+               0.5f * h + si * vx + ci * vy - inside_y);
+    }
+};
+
 HALIDE_REGISTER_GENERATOR(Kaleido, ms_kaleido)
+HALIDE_REGISTER_GENERATOR(KaleidoTiles, ms_kaleido_tiles)
