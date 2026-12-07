@@ -222,7 +222,7 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
         Expr sx = cast<float>(x) + 0.5f - field(GLARE_POS_X, shadow_row);
         Expr sy = cast<float>(y) + 0.5f - field(GLARE_POS_Y, shadow_row);
         // (the three channels at once: what they share computed once, ms_glare::element_values;
-        // any shadow, or bare stops (GLARE_DRAW_*BARE_SHADOWED))
+        // any shadow (GLARE_DRAW_ANY), or bare stops (GLARE_DRAW_*BARE_SHADOWED))
         auto masks = [&](int part) {
             const std::vector<Expr> shadows = ms_glare::element_values(
                 field, sx, sy, shadow_row, nullptr, nullptr, &lookup, nullptr, part, &tables);
@@ -340,10 +340,15 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
             1.0f + sum(max(1.0f + field(GLARE_TN_AMP, e) * tn, 0.0f) - 1.0f + 0.0f * tn_on);
         // Part `part` (GLARE_PART_*) of list `l` (GLARE_DRAW_*): its value alone
         // (ms_glare::element_values), plain or special (the noises, the image, the texture
-        // noise, the streaks), masked by any shadow or bare stops', or by none.
+        // noise, the streaks), masked by bare stops' shadow or by none; GLARE_DRAW_ANY: any row
+        // (special: the same values without the noises, the image... a row leaves out; masked by
+        // any shadow, if it has one).
         auto part_value = [&](int l, int part) {
-            const bool special = l >= GLARE_DRAW_SPECIAL;
-            const int shadow = l - (special ? GLARE_DRAW_SPECIAL : GLARE_DRAW_PLAIN);
+            const bool any = l == GLARE_DRAW_ANY;
+            const bool special =
+                any || l == GLARE_DRAW_SPECIAL || l == GLARE_DRAW_SPECIAL_BARE_SHADOWED;
+            const bool bare_shadowed =
+                l == GLARE_DRAW_BARE_SHADOWED || l == GLARE_DRAW_SPECIAL_BARE_SHADOWED;
             const std::vector<Expr> values =
                 special ? ms_glare::element_values(field, dx, dy, e, &angular, image, &lookup,
                                                    &streaks, part, &tables)
@@ -354,9 +359,9 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
                 Expr v = values[ch] * atmo * brighter;
                 if (special)
                     v = v * texture_noise;
-                lit.push_back(shadow == GLARE_DRAW_SHADOWED        ? v * mask[ch]
-                              : shadow == GLARE_DRAW_BARE_SHADOWED ? v * bare_mask[ch]
-                                                                   : v);
+                lit.push_back(any             ? select(shadow_row >= 0, v * mask[ch], v)
+                              : bare_shadowed ? v * bare_mask[ch]
+                                              : v);
             }
             return Tuple(lit);
         };
@@ -382,22 +387,32 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
             r.where(ex * ex + ey * ey <= reach * reach);
             return r;
         };
-        // (the three channels: a Tuple)
+        // (the three channels: a Tuple; GLARE_DRAW_ANY's rows apart, in a kernel of their own
+        // on the GPU: its code, the largest, would take registers from the others')
+        Func sum_any("sum_any");
         sum_of(x, y) = Tuple(0.0f, 0.0f, 0.0f);
+        sum_any(x, y) = Tuple(0.0f, 0.0f, 0.0f);
         Expr first = 0;
         for (int l = 0; l < GLARE_DRAW_LISTS; ++l)
             for (int part = 0; part < GLARE_PARTS; ++part) {
                 const std::string name = "part_" + std::to_string(l) + "_" + std::to_string(part);
                 Expr size = parts[l * GLARE_PARTS + part];
-                RDom r = list(first, size, part, name);
+                if (!glare_part_drawn(l, part)) { // (none: ms_lensflare.c row_part)
+                    first += size;
+                    continue;
+                }
+                const int drawn = l == GLARE_DRAW_ANY ? -1 : part; // (-1: any row)
+                RDom r = list(first, size, drawn, name);
                 Func f(name + "_value");
-                f(x, y, e) = part_value(l, part);
-                sum_of(x, y) = Tuple(sum_of(x, y)[0] + f(x, y, r)[0],
-                                     sum_of(x, y)[1] + f(x, y, r)[1],
-                                     sum_of(x, y)[2] + f(x, y, r)[2]);
+                f(x, y, e) = part_value(l, drawn);
+                Func &into = l == GLARE_DRAW_ANY ? sum_any : sum_of;
+                into(x, y) = Tuple(into(x, y)[0] + f(x, y, r)[0], into(x, y)[1] + f(x, y, r)[1],
+                                   into(x, y)[2] + f(x, y, r)[2]);
                 first += size;
             }
-        Expr summed = mux(c, {sum_of(x, y)[0], sum_of(x, y)[1], sum_of(x, y)[2], sum_of(x, y)[2]});
+        Expr summed =
+            mux(c, {sum_of(x, y)[0] + sum_any(x, y)[0], sum_of(x, y)[1] + sum_any(x, y)[1],
+                    sum_of(x, y)[2] + sum_any(x, y)[2], sum_of(x, y)[2] + sum_any(x, y)[2]});
         flare(x, y, c) = select(c < 3, summed * visible(0, 0, 0), 0.0f);
 
         texels.dim(0).set_bounds(0, GLARE_TEXEL_ROW);
@@ -411,7 +426,17 @@ class LensFlareDraw : public Generator<LensFlareDraw> {
         Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
         flare.bound(c, 0, 4).reorder(c, x, y);
         sum_of.compute_at(flare, gpu ? xi : x);
-        atmosphere.compute_at(flare, gpu ? xi : x);
+        if (gpu) {
+            sum_any.compute_root().gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
+            sum_any.update().gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
+        } else {
+            sum_any.compute_at(flare, x);
+        }
+        // (on the GPU, once for both kernels of the sums)
+        if (gpu)
+            atmosphere.compute_root().gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
+        else
+            atmosphere.compute_at(flare, x);
         // (the noises of every row: none but the noisy ones cost anything, their octaves
         // and taps empty)
         profile.compute_root().bound(c, 0, 3).reorder(k, c, e);

@@ -864,8 +864,9 @@ static int bare_rays(const float *row) {
 }
 
 // The part row `e` of `rows` (`count`) is drawn in: list x GLARE_PARTS + part, its list by how
-// (GLARE_DRAW_*: plain or special, masked by no shadow, any or bare stops), its part by kind and
-// what its options allow (GLARE_PART_*); GLARE_DRAW_LISTS x GLARE_PARTS when it is not drawn
+// (GLARE_DRAW_*: plain or special, masked by no shadow or bare stops), its part by kind and
+// what its options allow (GLARE_PART_*); GLARE_DRAW_ANY's part 0 for the rest (other shadows,
+// parts no list has: glare_part_drawn); GLARE_DRAW_LISTS x GLARE_PARTS when it is not drawn
 // (size 0, a shadow's own row, an unknown kind).
 static int row_part(float (*rows)[GLARE_FIELDS], int count, int e) {
     const float *row = rows[e];
@@ -876,14 +877,17 @@ static int row_part(float (*rows)[GLARE_FIELDS], int count, int e) {
                         row[GLARE_TN_AMP] != 0 || row[GLARE_STREAK_AMP] != 0 ||
                         row[GLARE_IRREGULAR] != 0 || row[GLARE_WAVE_BLUR] != 0;
     const int shadow = (int)row[GLARE_SHADOW_ROW];
-    const int masked = shadow <= 0                                       ? 0
-                       : shadow <= count && bare_stops(rows[shadow - 1]) ? GLARE_DRAW_BARE_SHADOWED
-                                                                         : GLARE_DRAW_SHADOWED;
-    const int list = (special ? GLARE_DRAW_SPECIAL : GLARE_DRAW_PLAIN) + masked;
+    if (shadow > 0 && !(shadow <= count && bare_stops(rows[shadow - 1])))
+        return GLARE_DRAW_ANY * GLARE_PARTS; // (a shadow of another kind)
+    const int list = shadow > 0
+                         ? (special ? GLARE_DRAW_SPECIAL_BARE_SHADOWED : GLARE_DRAW_BARE_SHADOWED)
+                         : (special ? GLARE_DRAW_SPECIAL : GLARE_DRAW_PLAIN);
     const int part = bare_stops(row)    ? GLARE_PART_BARE_STOPS
                      : plain_stops(row) ? GLARE_PART_SECTOR_STOPS
                      : bare_rays(row)   ? GLARE_PART_BARE_RAYS
                                         : kind;
+    if (!glare_part_drawn(list, part))
+        return GLARE_DRAW_ANY * GLARE_PARTS;
     return list * GLARE_PARTS + part;
 }
 

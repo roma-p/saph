@@ -8,7 +8,7 @@
 #include "common/mutex.h"
 #include "engine/internal.h"
 
-// (Lens Flare's draw: 33)
+// (Lens Flare's draw: 53)
 #define MAX_ARGS 64
 
 // Most threads Halide's CPU kernels use. More are slower on large machines: EdgeAwareBlur
