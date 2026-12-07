@@ -311,7 +311,8 @@ static int draw(const MsRender *r, Job *j, float (*rows)[GLARE_FIELDS], int w2, 
         ms_image_uint(&label_images[i], part[3 + i], w2, w2, h2);
         j->labels[i] = &label_images[i];
     }
-    ms_image(&rows_image, &rows[0][0], GLARE_FIELDS, GLARE_FIELDS, GLARE_MAX_ELEMENTS, 1);
+    // (the rows in use alone, at least 1)
+    ms_image(&rows_image, &rows[0][0], GLARE_FIELDS, GLARE_FIELDS, j->count > 0 ? j->count : 1, 1);
     for (int i = 0; i < 3; ++i) {
         ms_image(&images[i], part[5 + i], (ptrdiff_t)nx * 4, nx, ny, 4);
         j->buffers[i] = &images[i];

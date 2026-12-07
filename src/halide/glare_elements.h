@@ -398,23 +398,29 @@ inline Expr stops_radius(const Field &field, const ElementFrame &m, Expr e, cons
 
 // STOPS: the colour at radius r: linear between the stops (held beyond them), in its band
 // (edges as the row says), or blurred (Blur Gradient); then faded (fade_gradient).
-inline Expr stops_profile(const Field &field, Expr r, Expr c, Expr e) {
+// (the channels `cs` at once: `sums` sums a term (of the channel) over an RDom, for each
+// channel)
+using ChannelSums = std::function<std::vector<Expr>(std::function<Expr(Expr)>)>;
+inline std::vector<Expr> stops_profile_of(const Field &field, Expr r, const std::vector<Expr> &cs,
+                                          Expr e, const ChannelSums &sums) {
     auto f = [&](int i) { return field(i, e); };
     Expr R = f(GLARE_R);
     Expr t = r / R;
     Expr stops = f(GLARE_STOP_COUNT);
     auto radius = [&](Expr k) { return field(GLARE_STOP_RADII + k, e); };
-    auto colour = [&](Expr k) { return field(GLARE_STOP_COLORS + 3 * k + c, e); };
+    auto colour_of = [&](Expr k, Expr c) { return field(GLARE_STOP_COLORS + 3 * k + c, e); };
     Expr last = cast<int>(stops) - 1;
     RDom k(0, GLARE_MAX_STOPS - 1, "k");
     k.where(k < last);
     Expr ka = radius(k), kb = radius(k + 1);
     Expr inside = t >= ka && t < kb && kb > ka;
-    Expr between = sum(select(inside,
-                              colour(k) + (colour(k + 1) - colour(k)) *
-                                              ((t - ka) / select(kb > ka, kb - ka, 1.0f)),
-                              0.0f));
-    Expr held = select(t < radius(0), colour(0), t >= radius(last), colour(last), between);
+    const std::vector<Expr> betweens = sums([&](Expr c) {
+        auto colour = [&](Expr k) { return colour_of(k, c); };
+        return select(inside,
+                      colour(k) +
+                          (colour(k + 1) - colour(k)) * ((t - ka) / select(kb > ka, kb - ka, 1.0f)),
+                      0.0f);
+    });
     auto edge_of = [&](Expr d) {
         return select(f(GLARE_CRISP) == 2.0f, clamp(0.5f - (d - 0.21f) / 1.18f, 0.0f, 1.0f),
                       f(GLARE_CRISP) != 0.0f, clamp(0.57f - d, 0.0f, 1.0f), band_edge(d));
@@ -443,27 +449,64 @@ inline Expr stops_profile(const Field &field, Expr r, Expr c, Expr e) {
                       d * Phi0(u) + sig * phi0(u));
     };
     auto knot = [&](Expr i) { return radius(i) * R; };
-    auto slope = [&](Expr i) { // of the segment from stop i to i + 1
+    auto slope_of = [&](Expr i, Expr c) { // of the segment from stop i to i + 1
         Expr gap = knot(i + 1) - knot(i);
-        Expr rise = (colour(i + 1) - colour(i)) / select(gap > 0.0f, gap, 1.0f);
+        Expr rise = (colour_of(i + 1, c) - colour_of(i, c)) / select(gap > 0.0f, gap, 1.0f);
         return select(i >= 0 && gap > 0.0f, rise, 0.0f);
     };
-    Expr far_in = select(radius(0) > 0.0f, 0.0f, colour(0)); // G(-inf)
     auto blur_at = [&](Expr rr) {
         RDom q(0, GLARE_MAX_STOPS - 1, "q");
         q.where(q < last);
-        Expr bends = sum((slope(q) - slope(q - 1)) * ramp(rr - knot(q)));
-        return select(radius(0) > 0.0f, colour(0) * Phi(rr - knot(0)), colour(0)) + bends -
-               slope(last - 1) * ramp(rr - knot(last)) - colour(last) * Phi(rr - knot(last));
+        const std::vector<Expr> bends = sums(
+            [&](Expr c) { return (slope_of(q, c) - slope_of(q - 1, c)) * ramp(rr - knot(q)); });
+        std::vector<Expr> out;
+        for (size_t n = 0; n < cs.size(); ++n) {
+            auto colour = [&](Expr k) { return colour_of(k, cs[n]); };
+            auto slope = [&](Expr i) { return slope_of(i, cs[n]); };
+            out.push_back(select(radius(0) > 0.0f, colour(0) * Phi(rr - knot(0)), colour(0)) +
+                          bends[n] - slope(last - 1) * ramp(rr - knot(last)) -
+                          colour(last) * Phi(rr - knot(last)));
+        }
+        return out;
     };
     Expr mirror = f(GLARE_MIRROR);
-    Expr blurred = blur_at(r) + select(mirror != 0.0f, mirror * (blur_at(-r) - far_in), 0.0f);
-    Expr disc = select(r <= radius(0) * R, colour(0), 0.0f); // one stop
-    Expr col = select(stops < 2.0f, disc, sigma > 0.0f, blurred, held * outer * inner);
+    const std::vector<Expr> near = blur_at(r), across = blur_at(-r);
     // fade_gradient f: x 1 - f t outwards; f < 0: x 1 + f (1 - t), darker at the centre
     // (Lens Flare's measures at -0.75, -0.3, 0.5, 0.89)
     Expr fade = f(GLARE_FADE), tc = clamp(t, 0.0f, 1.0f);
-    return col * select(fade < 0.0f, 1.0f + fade * (1.0f - tc), 1.0f - fade * tc);
+    std::vector<Expr> cols;
+    for (size_t n = 0; n < cs.size(); ++n) {
+        auto colour = [&](Expr k) { return colour_of(k, cs[n]); };
+        Expr held = select(t < radius(0), colour(0), t >= radius(last), colour(last), betweens[n]);
+        Expr far_in = select(radius(0) > 0.0f, 0.0f, colour(0)); // G(-inf)
+        Expr blurred = near[n] + select(mirror != 0.0f, mirror * (across[n] - far_in), 0.0f);
+        Expr disc = select(r <= radius(0) * R, colour(0), 0.0f); // one stop
+        Expr col = select(stops < 2.0f, disc, sigma > 0.0f, blurred, held * outer * inner);
+        cols.push_back(col * select(fade < 0.0f, 1.0f + fade * (1.0f - tc), 1.0f - fade * tc));
+    }
+    return cols;
+}
+
+// One channel's (its sums inline).
+inline Expr stops_profile(const Field &field, Expr r, Expr c, Expr e) {
+    return stops_profile_of(field, r, {c}, e, [&](std::function<Expr(Expr)> term) {
+        return std::vector<Expr>{sum(term(c))};
+    })[0];
+}
+
+// The three channels at once (Glare): each sum over the stops one loop for the three, a Func
+// of `at` (the variables r and e depend on) with a Tuple.
+inline std::vector<Expr> stops_profiles(const Field &field, Expr r, Expr e,
+                                        const std::vector<Var> &at) {
+    const std::vector<Expr> args(at.begin(), at.end());
+    return stops_profile_of(
+        field, r, {Expr(0), Expr(1), Expr(2)}, e, [&](std::function<Expr(Expr)> term) {
+            Func total("stops_sum");
+            total(args) = Tuple(0.0f, 0.0f, 0.0f);
+            total(args) =
+                Tuple(total(args)[0] + term(0), total(args)[1] + term(1), total(args)[2] + term(2));
+            return std::vector<Expr>{total(args)[0], total(args)[1], total(args)[2]};
+        });
 }
 
 // Sectors: the angular window (repeated), soft edges; its position in the window (u: 0..1
@@ -606,12 +649,14 @@ inline Expr element_value(const Field &field, Expr dx, Expr dy, Expr c, Expr e,
     return value * gain;
 }
 
-// element_value's three channels at once (Lens Flare): what does not depend on the channel
-// (the frame, the radius, the sectors, the noises, the rays) once, the channels' parts (the
-// profile, the image (image(c), or none), the gain) each, with the same operations.
+// element_value's three channels at once: what does not depend on the channel (the frame,
+// the radius, the sectors, the noises, the rays) once, the channels' parts (the profile, the
+// image (image(c), or none), the gain) each, with the same operations. Without a profile
+// table: stops_profiles, its sums Funcs of `at` (the variables dx, dy and e depend on).
 inline std::vector<Expr> element_values(const Field &field, Expr dx, Expr dy, Expr e,
                                         const Angular *noise, const std::function<Expr(int)> &image,
-                                        const Profile *profile, const Streaks *streaks = nullptr) {
+                                        const Profile *profile, const Streaks *streaks = nullptr,
+                                        const std::vector<Var> &at = {}) {
     auto f = [&](int i) { return field(i, e); };
     Expr kind = f(GLARE_KIND);
     const ElementFrame m = element_frame(field, dx, dy, e);
@@ -631,9 +676,13 @@ inline std::vector<Expr> element_values(const Field &field, Expr dx, Expr dy, Ex
     }
     Expr ray = rays_value(field, m, dx, dy, e, streaks);
     const int gains[3] = {GLARE_GAIN_R, GLARE_GAIN_G, GLARE_GAIN_B};
+    const std::vector<Expr> cols =
+        profile || at.empty() ? std::vector<Expr>() : stops_profiles(field, r, e, at);
     std::vector<Expr> values;
     for (int c = 0; c < 3; ++c) {
-        Expr col = profile ? (*profile)(r, c, e) : stops_profile(field, r, c, e);
+        Expr col = profile        ? (*profile)(r, c, e)
+                   : cols.empty() ? stops_profile(field, r, c, e)
+                                  : cols[c];
         Expr shape = col * select(f(GLARE_SECTOR) != 0.0f, window, 1.0f) * f(GLARE_BOOST);
         Expr gradient = shape * waves;
         if (noise)

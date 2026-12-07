@@ -15,6 +15,23 @@ static int loaded_count;
 
 void ms_set_host(OfxHost *host) { ofx_host = host; }
 
+// Whether the host is Flame (its name or label says so, whatever the case).
+int ms_host_is_flame(void) {
+    if (!ofx_host || !ms_prop)
+        return 0;
+    static const char *const props[] = {kOfxPropName, kOfxPropLabel};
+    for (int k = 0; k < 2; ++k) {
+        char *text = NULL;
+        if (ms_prop->propGetString(ofx_host->host, props[k], 0, &text) != kOfxStatOK || !text)
+            continue;
+        for (const char *c = text; *c; ++c)
+            if ((c[0] | 32) == 'f' && (c[1] | 32) == 'l' && (c[2] | 32) == 'a' &&
+                (c[3] | 32) == 'm' && (c[4] | 32) == 'e')
+                return 1;
+    }
+    return 0;
+}
+
 OfxStatus ms_load(void) {
     if (!ofx_host)
         return kOfxStatErrMissingHostFeature;

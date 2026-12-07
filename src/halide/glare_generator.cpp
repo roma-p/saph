@@ -55,43 +55,49 @@ class GlareKernel : public Generator<GlareKernel> {
         Expr dxi = select(x < (nx + 1) / 2, x, x - nx), dyi = select(y < (ny + 1) / 2, y, y - ny);
         Expr dx = cast<float>(dxi), dy = cast<float>(dyi);
         ms_glare::Field field = [&](Expr i, Expr el) {
-            return rows(clamp(i, 0, GLARE_FIELDS - 1), clamp(el, 0, GLARE_MAX_ELEMENTS - 1));
+            return rows(clamp(i, 0, GLARE_FIELDS - 1), clamp(el, 0, rows.dim(1).extent() - 1));
         };
-        // The noises around the noisy polar flares (glare_elements.h), each its own slot.
+        // The noises around the noisy polar flares (glare_elements.h), each its own slot (the
+        // rows given: those in use, at least 1).
+        Expr slots = rows.dim(1).extent();
         ms_glare::PolarNoises pn;
-        ms_glare::polar_noises(pn, field, [](Expr el) { return el; }, false);
+        ms_glare::polar_noises(pn, field, [](Expr el) { return el; }, false, Func(), slots);
+        // (the three channels at once: what they share computed once, ms_glare::element_values)
         Func element("element");
-        element(x, y, c, e) = ms_glare::element_value(field, dx, dy, c, e, &pn.angular);
+        element(x, y, e) = Tuple(ms_glare::element_values(field, dx, dy, e, &pn.angular, nullptr,
+                                                          nullptr, nullptr, {x, y, e}));
         // The sum of the elements, each where it reaches.
         Func sum_of("sum_of");
         RDom el(0, count, "el");
         Expr reach = ms_glare::element_reach(field, el);
         el.where(cast<float>(dxi * dxi + dyi * dyi) <= reach * reach);
-        sum_of(x, y, c) = 0.0f;
-        sum_of(x, y, c) += element(x, y, c, el);
-        kernel(x, y, c) = select(c < 3, sum_of(x, y, min(c, 2)), 0.0f);
+        sum_of(x, y) = Tuple(0.0f, 0.0f, 0.0f);
+        sum_of(x, y) =
+            Tuple(sum_of(x, y)[0] + element(x, y, el)[0], sum_of(x, y)[1] + element(x, y, el)[1],
+                  sum_of(x, y)[2] + element(x, y, el)[2]);
+        Expr summed = mux(c, {sum_of(x, y)[0], sum_of(x, y)[1], sum_of(x, y)[2], sum_of(x, y)[2]});
+        kernel(x, y, c) = select(c < 3, summed, 0.0f);
 
         rows.dim(0).set_bounds(0, GLARE_FIELDS);
-        rows.dim(1).set_bounds(0, GLARE_MAX_ELEMENTS);
+        rows.dim(1).set_min(0); // (the rows in use, at least 1)
         ms::interleaved(kernel);
         Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
         kernel.bound(c, 0, 4).reorder(c, x, y);
-        sum_of.compute_at(kernel, gpu ? xi : x).bound(c, 0, 3).reorder(c, x, y);
-        sum_of.update().reorder(c, el);
+        sum_of.compute_at(kernel, gpu ? xi : x);
         if (gpu)
             kernel.unroll(c).gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
         else
             kernel.unroll(c).parallel(y);
-        // (the noises of every element: none but the noisy ones cost anything, their octaves
-        // and taps empty)
+        // (the noises of every element given: none but the noisy ones cost anything, their
+        // octaves and taps empty)
         const int ANGLES = ms_glare::NOISE_ANGLES;
-        pn.noises.compute_root().bound(pn.i, 0, ANGLES).bound(pn.e, 0, GLARE_MAX_ELEMENTS)
-            .bound(pn.which, 0, 2);
-        pn.thresholded.compute_root().bound(pn.i, 0, ANGLES).bound(pn.e, 0, GLARE_MAX_ELEMENTS);
+        pn.noises.compute_root().bound(pn.i, 0, ANGLES).bound(pn.e, 0, slots).bound(pn.which, 0, 2);
+        pn.thresholded.compute_root().bound(pn.i, 0, ANGLES).bound(pn.e, 0, slots);
         if (gpu) {
+            // (one launch for each table: blocks across the elements too)
             Var io("io"), ii("ii");
-            pn.noises.gpu_tile(pn.i, io, ii, 64);
-            pn.thresholded.gpu_tile(pn.i, io, ii, 64);
+            pn.noises.gpu_tile(pn.i, io, ii, 64).gpu_blocks(pn.e, pn.which);
+            pn.thresholded.gpu_tile(pn.i, io, ii, 64).gpu_blocks(pn.e);
         } else {
             pn.noises.parallel(pn.e).vectorize(pn.i, 8);
             pn.thresholded.parallel(pn.e).vectorize(pn.i, 8);

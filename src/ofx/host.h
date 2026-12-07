@@ -40,6 +40,7 @@ OfxStatus ms_overlay_main(const MsEffect *e, const char *action, const void *han
 // Called by each plugin's setHost / Load / Unload action.
 void ms_set_host(OfxHost *host);
 OfxStatus ms_load(void);
+int ms_host_is_flame(void);
 OfxStatus ms_unload(void);
 
 // The OFX plugin of ms_effects[index] (see ofx/plugin.c).

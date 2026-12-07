@@ -109,6 +109,10 @@ static void define_param(OfxParamSetHandle params, const MsParam *p, int host_ha
         ms_prop->propSetInt(props, kOfxParamPropPersistant, 0, 0);
         return;
     case MS_PARAM_STRING:
+        // (hidden in Flame: its parameter panel redrawing a long text at each change stalls
+        // it; edited with the effect's own editor, still saved)
+        if (ms_host_is_flame())
+            ms_prop->propSetInt(props, kOfxParamPropSecret, 0, 1);
         ms_prop->propSetString(props, kOfxParamPropStringMode, 0, kOfxParamStringIsMultiLine);
         ms_prop->propSetString(props, kOfxParamPropDefault, 0, p->def_text ? p->def_text : "");
         return;
