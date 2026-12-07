@@ -49,6 +49,10 @@ void ms_unpin(MsPinned *p, void *context) {
 uintptr_t halide_cuda_get_device_ptr(void *user_context, struct halide_buffer_t *buf);
 
 #define CU_POINTER_ATTRIBUTE_CONTEXT 1
+#define CU_MEMHOSTREGISTER_READ_ONLY 0x08
+#define CUDA_ERROR_INVALID_VALUE 1
+#define CUDA_ERROR_NOT_SUPPORTED 801
+#define CUDA_ERROR_HOST_MEMORY_ALREADY_REGISTERED 712
 
 // The memory locked now, shared by the renders using it (two renders can read the same image
 // of the host at once): locked by the first, released by the last.
@@ -61,6 +65,10 @@ typedef struct {
 static Locked locked[LOCKED];
 static int locked_count;
 static MsMutex locked_lock = MS_MUTEX_INIT;
+// Read-only memory the device cannot lock (ms_pin): not tried again.
+#define REFUSED 8
+static void *refused_start[REFUSED];
+static int refused_next;
 
 static int(CALL *pointer_attribute)(void *, int, unsigned long long);
 static int(CALL *push_context)(void *);
@@ -131,17 +139,35 @@ int ms_pin(MsPinned *p, const halide_buffer_t *b, void *context) {
         p->start = start;
     } else if (locked_count < LOCKED) {
         // Fails for memory locked otherwise (another image on the same pages, or the
-        // host's own): then copied as it is.
+        // host's own: not an error, its copies are fast already): then copied as it is.
+        // Read-only memory (a constant table of the plugin's) is refused without the
+        // read-only flag, which some devices do not support: then copied as it is, and not
+        // tried again.
+        int refused = 0;
+        for (int i = 0; i < REFUSED && !refused; ++i)
+            refused = refused_start[i] == start;
         void *popped;
-        int status = push_context(context);
+        int status = refused ? -1 : push_context(context);
         if (status == 0) {
             status = host_register(start, bytes, 0);
+            if (status == CUDA_ERROR_INVALID_VALUE) {
+                status = host_register(start, bytes, CU_MEMHOSTREGISTER_READ_ONLY);
+                if (status != 0)
+                    refused_start[refused_next++ % REFUSED] = start;
+                if (status == CUDA_ERROR_NOT_SUPPORTED)
+                    status = -1;
+            }
             pop_context(&popped);
         }
-        static int reported;
-        if (status != 0 && !reported) {
-            reported = 1;
-            ms_log("CUDA: page-locking an image failed (error %d): copied as it is", status);
+        static int reported[4];
+        if (status > 0 && status != CUDA_ERROR_HOST_MEMORY_ALREADY_REGISTERED) {
+            int seen = 0, k = 0;
+            for (; k < 4 && reported[k] && !seen; ++k)
+                seen = reported[k] == status;
+            if (!seen && k < 4) { // each error once
+                reported[k] = status;
+                ms_log("CUDA: page-locking an image failed (error %d): copied as it is", status);
+            }
         }
         if (status == 0) {
             locked[locked_count++] = (Locked){start, bytes, 1};
