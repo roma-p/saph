@@ -32,6 +32,7 @@
 #include "effects/glare_style.h"
 #include "effects/input.h"
 #include "effects/pixels.h"
+#include "effects/profile.h"
 #include "engine/engine.h"
 #include "halide/lensflare_noise_layout.h"
 #include "lensflare_presets.h" // (generated from presets/lensflare)
@@ -417,12 +418,23 @@ static int run(MsApi api, void *user) {
                               MS_FLOAT("tex_gamma", j->tex_gamma),
                               MS_FLOAT("tex_saturation", j->tex_saturation),
                               MS_IMAGE("flare", j->flare)};
-    // (the parts' sizes: the kernel's parts_0, parts_1, ...)
+    // (the parts' sizes: the kernel's parts_0, parts_1, ...; the profile's lensflare_any: all
+    // the rows drawn by GLARE_DRAW_ANY, from row 0, the others' parts empty)
+    int parts[PARTS];
+    memcpy(parts, j->parts, sizeof parts);
+    if (ms_profile(api)->lensflare_any) {
+        int drawn = 0;
+        for (int p = 0; p < PARTS; ++p) {
+            drawn += parts[p];
+            parts[p] = 0;
+        }
+        parts[GLARE_DRAW_ANY * GLARE_PARTS] = drawn;
+    }
     char part_names[PARTS][12];
     int count = 18;
     for (int p = 0; p < PARTS; ++p) {
         snprintf(part_names[p], sizeof part_names[p], "parts_%d", p);
-        args[count++] = MS_INT(part_names[p], j->parts[p]);
+        args[count++] = MS_INT(part_names[p], parts[p]);
     }
     int status = ms_kernel(MS_K_LENSFLARE_DRAW, api, args, count);
     if (status == 0 && j->glowed)

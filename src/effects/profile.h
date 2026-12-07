@@ -15,6 +15,9 @@ typedef struct {
     int bandpass_staged;    // BandPass: staged version where it fits (1), never (0)
     int bandpass_prefix;    // BandPass: prefix version from this box radius on (0: never)
     int blur_prefix;        // RGBA blur (Mosaic's Smooth Colors): the same, for its blur
+    // Lens Flare: every row drawn by the pass that draws any (GLARE_DRAW_ANY), not by its part:
+    // a check of the parts against it (tools/measure/lensflare_parts.sh); 0 in use
+    int lensflare_any;
 } MsProfile;
 
 const MsProfile *ms_profile(MsApi api);
