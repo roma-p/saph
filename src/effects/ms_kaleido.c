@@ -1,0 +1,301 @@
+// The Kaleido family: each pixel reads the Source at a place folded from its own
+// (src/halide/kaleido_generator.cpp), as the reference's renders show (p: the pixel's centre
+// less Center; tri: a mirror fold into [0, 1]; angles in degrees in [0, 360)):
+//   - MS_KaleidoPolar: q = p / (Stretch X, Stretch Y); the Source at x = W tri(a Angle
+//     Repeats / 360), a = the angle of q less Rotate, and y = 2 Z Dist |q| - Inside Shift Y
+//     (mirrored into the frame)
+//   - MS_KaleidoRadial: Slices mirrored wedges round Center: the angle of p less Rotate (and
+//     Rotate Kaleido) folded into a half wedge, turned by Rotate Kaleido - Rotate Inside -
+//     Rotate Inside Speed x seconds; the Source at 2 Z Dist |p| that way from the frame's
+//     centre mirrored about Center and Shift Inside; Wrap: Reflect, Tile or No
+// Kaleido Amount blends the unfolded place with the pixel's own before the fold; the mask
+// mixes the result over the Source; the Filter reads the reduced copies of warp.h where the
+// place changes fast.
+
+#include <math.h>
+#include <stdlib.h>
+
+#include "common/defines.h"
+#include "common/effect.h"
+#include "common/mask.h"
+#include "effects/input.h"
+#include "effects/mask_input.h"
+#include "effects/warp.h"
+#include "engine/engine.h"
+
+static const MsClip clips[] = {
+    {"Source", "Source", 0.0f, 0, 0},
+    {"Mask", "Mask", 0.0f, 1, 1},
+};
+enum { SOURCE, MASK };
+
+static const char *const apply[] = {"Post-effect", "Pre-effect"};
+enum {
+    APPLY_MASK,
+    CENTER,
+    CENTER_Y,
+    Z_DIST,
+    ROTATE,
+    // polar
+    STRETCH_X,
+    STRETCH_Y,
+    INSIDE_SHIFT_Y,
+    ANGLE_REPEATS,
+    // radial
+    SLICES,
+    ROTATE_KALEIDO,
+    ROTATE_INSIDE,
+    ROTATE_INSIDE_SPEED,
+    SHIFT_INSIDE,
+    SHIFT_INSIDE_Y,
+    KALEIDO_AMOUNT,
+    WRAP,
+    FILTER,
+    MASK_USE,
+    BLUR_MASK,
+    INVERT_MASK,
+    CROP_LEFT,
+    CROP_RIGHT,
+    CROP_TOP,
+    CROP_BOTTOM,
+    SHOW_CENTER,
+};
+enum { KIND_POLAR, KIND_RADIAL };
+
+#define ANGLE_PARAM(id, n, l, h, hide)                                                             \
+    [id] = {.type = MS_PARAM_ANGLE,                                                                \
+            .name = (n),                                                                           \
+            .label = (l),                                                                          \
+            .hint = (h),                                                                           \
+            .display_min = -360.0,                                                                 \
+            .display_max = 360.0,                                                                  \
+            .hidden = (hide)}
+
+// The family's table for effect `kind` (KIND_*), what it has not hidden.
+#define KALEIDO_PARAMS(kind)                                                                       \
+    {                                                                                              \
+        [APPLY_MASK] = {.type = MS_PARAM_CHOICE,                                                   \
+                        .name = "apply_mask",                                                      \
+                        .label = "Apply Mask",                                                     \
+                        .hint = "Post-effect mixes the result with the Source by the Mask.",       \
+                        .entries = apply,                                                          \
+                        .entry_count = 2},                                                         \
+        [CENTER] = {.type = MS_PARAM_POINT,                                                        \
+                    .name = "center",                                                              \
+                    .label = "Center",                                                             \
+                    .hint = "The kaleidoscope's centre.",                                          \
+                    .def = 0.5},                                                                   \
+        [CENTER_Y] = {.type = MS_PARAM_POINT_Y, .name = "center_y", .def = 0.5},                   \
+        [Z_DIST] = {.type = MS_PARAM_DOUBLE,                                                       \
+                    .name = "z_dist",                                                              \
+                    .label = "Z Dist",                                                             \
+                    .hint = "Zooms out of the Source (larger: more of it in each piece).",         \
+                    .def = 1.0,                                                                    \
+                    .min = 0.01,                                                                   \
+                    .max = MS_UNBOUNDED,                                                           \
+                    .display_min = 0.1,                                                            \
+                    .display_max = 10.0},                                                          \
+        ANGLE_PARAM(ROTATE, "rotate", "Rotate", "Turns the pattern.", 0),                          \
+        MS_RELATIVE(STRETCH_X, "stretch_x", "Stretch X", "Stretches the pattern horizontally.",    \
+                    1.0),                                                                          \
+        MS_RELATIVE(STRETCH_Y, "stretch_y", "Stretch Y", "Stretches the pattern vertically.",      \
+                    1.0),                                                                          \
+        [INSIDE_SHIFT_Y] = {.type = MS_PARAM_WIDTH,                                                \
+                            .name = "inside_shift_y",                                              \
+                            .label = "Inside Shift Y",                                             \
+                            .hint = "Moves the Source along the rings.",                           \
+                            .min = -MS_UNBOUNDED,                                                  \
+                            .max = MS_UNBOUNDED,                                                   \
+                            .display_min = -1.0,                                                   \
+                            .display_max = 1.0,                                                    \
+                            .hidden = (kind) != KIND_POLAR},                                       \
+        [ANGLE_REPEATS] = {.type = MS_PARAM_DOUBLE,                                                \
+                           .name = "angle_repeats",                                                \
+                           .label = "Angle Repeats",                                               \
+                           .hint = "How many times the Source repeats round the centre.",          \
+                           .def = 6.0,                                                             \
+                           .min = 0.01,                                                            \
+                           .max = MS_UNBOUNDED,                                                    \
+                           .display_min = 0.01,                                                    \
+                           .display_max = 24.0,                                                    \
+                           .hidden = (kind) != KIND_POLAR},                                        \
+        [SLICES] = {.type = MS_PARAM_DOUBLE,                                                       \
+                    .name = "slices",                                                              \
+                    .label = "Slices",                                                             \
+                    .hint = "How many mirrored wedges round the centre.",                          \
+                    .def = 6.0,                                                                    \
+                    .min = 0.01,                                                                   \
+                    .max = MS_UNBOUNDED,                                                           \
+                    .display_min = 0.01,                                                           \
+                    .display_max = 24.0,                                                           \
+                    .hidden = (kind) != KIND_RADIAL},                                              \
+        ANGLE_PARAM(ROTATE_KALEIDO, "rotate_kaleido", "Rotate Kaleido",                            \
+                    "Turns the wedges, the Source with them.", (kind) != KIND_RADIAL),             \
+        ANGLE_PARAM(ROTATE_INSIDE, "rotate_inside", "Rotate Inside",                               \
+                    "Turns the Source inside the wedges.", (kind) != KIND_RADIAL),                 \
+        [ROTATE_INSIDE_SPEED] = {.type = MS_PARAM_DOUBLE,                                          \
+                                 .name = "rotate_inside_speed",                                    \
+                                 .label = "Rotate Inside Speed",                                   \
+                                 .hint = "Turns the Source inside the wedges over time "           \
+                                         "(degrees per second).",                                  \
+                                 .def = 30.0,                                                      \
+                                 .display_min = -60.0,                                             \
+                                 .display_max = 60.0,                                              \
+                                 .hidden = (kind) != KIND_RADIAL},                                 \
+        [SHIFT_INSIDE] = {.type = MS_PARAM_POINT,                                                  \
+                          .name = "shift_inside",                                                  \
+                          .label = "Shift Inside",                                                 \
+                          .hint = "Moves the Source inside the wedges.",                           \
+                          .def = 0.5,                                                              \
+                          .hidden = (kind) != KIND_RADIAL},                                        \
+        [SHIFT_INSIDE_Y] = {.type = MS_PARAM_POINT_Y, .name = "shift_inside_y", .def = 0.5},       \
+        [KALEIDO_AMOUNT] = {.type = MS_PARAM_DOUBLE,                                               \
+                            .name = "kaleido_amount",                                              \
+                            .label = "Kaleido Amount",                                             \
+                            .hint = "0: the Source as it is; 1: the full kaleidoscope.",           \
+                            .def = 1.0,                                                            \
+                            .display_max = 2.0},                                                   \
+        [WRAP] = MS_PARAM_WRAP("wrap", "Wrap", "What is shown beyond the Source's edges.",         \
+                               (kind) != KIND_RADIAL),                                             \
+        [FILTER] = MS_PARAM_WARP_FILTER(0),                                                        \
+        [MASK_USE] = MS_PARAM_MASK_USE,                                                            \
+        [BLUR_MASK] = MS_PARAM_BLUR_MASK(0.00625, 0.5),                                            \
+        [INVERT_MASK] = MS_PARAM_INVERT_MASK("Use the black areas of the Mask."),                  \
+        [CROP_LEFT] = MS_PARAM_CROP_LEFT((kind) != KIND_POLAR),                                    \
+        [CROP_RIGHT] = MS_PARAM_CROP_RIGHT((kind) != KIND_POLAR),                                  \
+        [CROP_TOP] = MS_PARAM_CROP_TOP((kind) != KIND_POLAR),                                      \
+        [CROP_BOTTOM] = MS_PARAM_CROP_BOTTOM((kind) != KIND_POLAR),                                \
+        MS_SHOW(SHOW_CENTER, "ShowCenter", "Show Center"),                                         \
+    }
+
+static const MsParam polar_params[] = KALEIDO_PARAMS(KIND_POLAR);
+static const MsParam radial_params[] = KALEIDO_PARAMS(KIND_RADIAL);
+
+typedef struct {
+    int kind;
+    MsImage *source, *levels, *output;
+    MsMask *mask;
+    int filter, wrap;
+    float crop[4]; // left, right, bottom, top
+    float cx, cy, zoom, rotate, amount, repeats, stretch_x, stretch_y, shift_x, shift_y, turn;
+} Job;
+
+static int run(MsApi api, void *user) {
+    const Job *j = user;
+    int status = ms_mask_run(j->mask, api);
+    MsImage *levels = j->source;
+    int levels_x = 1, levels_y = 1;
+    if (status == 0 && j->filter) {
+        const int w = (int)j->source->dim[0].extent, h = (int)j->source->dim[1].extent;
+        status =
+            ms_warp_make_levels(api, j->source, j->levels, 64.0, 64.0, w, h, &levels_x, &levels_y);
+        levels = j->levels;
+    }
+    if (status != 0)
+        return status;
+    return MS_KERNEL(
+        j->kind == KIND_POLAR ? MS_K_KALEIDO_POLAR : MS_K_KALEIDO_RADIAL, api,
+        MS_IMAGE("source", j->source), MS_IMAGE("mask_value", &j->mask->value),
+        MS_IMAGE("levels", levels), MS_INT("filter", j->filter), MS_INT("levels_x", levels_x),
+        MS_INT("levels_y", levels_y), MS_INT("wrap_x", j->wrap), MS_INT("wrap_y", j->wrap),
+        MS_FLOAT("crop_l", j->crop[0]), MS_FLOAT("crop_r", j->crop[1]),
+        MS_FLOAT("crop_b", j->crop[2]), MS_FLOAT("crop_t", j->crop[3]), MS_FLOAT("cx", j->cx),
+        MS_FLOAT("cy", j->cy), MS_FLOAT("zoom", j->zoom), MS_FLOAT("rotate", j->rotate),
+        MS_FLOAT("amount", j->amount), MS_FLOAT("repeats", j->repeats),
+        MS_FLOAT("stretch_x", j->stretch_x), MS_FLOAT("stretch_y", j->stretch_y),
+        MS_FLOAT("shift_x", j->shift_x), MS_FLOAT("shift_y", j->shift_y), MS_FLOAT("turn", j->turn),
+        MS_IMAGE("output", j->output));
+}
+
+static int render_with(const MsRender *r, int kind) {
+    const double *v = r->values;
+    const int width = r->width, height = r->height;
+    const int filter = v[FILTER] != 0;
+    MsImage source, output, levels;
+    ms_input_image(&source, r, SOURCE);
+    ms_output_image(&output, r);
+    const size_t floats[] = {ms_mask_floats(r, MASK),
+                             filter ? ms_warp_levels_floats(width, height) : 0};
+    float *block = malloc(ms_parts_size(floats, ARRAY_SIZE(floats))), *part[ARRAY_SIZE(floats)];
+    if (!block)
+        return ms_out_of_memory(r);
+    ms_parts(block, floats, ARRAY_SIZE(floats), part);
+    MsMask mask;
+    ms_mask_init(&mask, r, MASK, SOURCE, &source, part[0], v[MASK_USE], v[INVERT_MASK],
+                 v[BLUR_MASK]);
+    ms_image(&levels, part[1], 4, 1, 1, 4); // sized by run
+    const double w = r->frame_width, h = r->frame_height;
+    Job j = {.kind = kind,
+             .source = &source,
+             .levels = &levels,
+             .output = &output,
+             .mask = &mask,
+             .filter = filter,
+             .wrap = kind == KIND_RADIAL ? (int)v[WRAP] : MS_WRAP_REFLECT,
+             .crop = {(float)v[CROP_LEFT], (float)v[CROP_RIGHT], (float)v[CROP_BOTTOM],
+                      (float)v[CROP_TOP]},
+             .cx = (float)v[CENTER],
+             .cy = (float)v[CENTER_Y],
+             .zoom = (float)(2.0 * v[Z_DIST]),
+             .amount = (float)v[KALEIDO_AMOUNT],
+             .stretch_x = (float)fmax(v[STRETCH_X], 1e-6),
+             .stretch_y = (float)fmax(v[STRETCH_Y], 1e-6)};
+    if (kind == KIND_POLAR) {
+        j.rotate = (float)v[ROTATE];
+        j.repeats = (float)v[ANGLE_REPEATS];
+        j.shift_y = (float)v[INSIDE_SHIFT_Y];
+    } else {
+        // (the wedges turned by Rotate and Rotate Kaleido, the Source in them by Rotate
+        // Kaleido less Rotate Inside and its speed; its centre mirrored about Center and Shift
+        // Inside)
+        j.rotate = (float)(v[ROTATE] + v[ROTATE_KALEIDO]);
+        j.repeats = (float)fmax(v[SLICES], 0.01);
+        j.turn =
+            (float)(v[ROTATE_KALEIDO] - v[ROTATE_INSIDE] - v[ROTATE_INSIDE_SPEED] * r->time / 24.0);
+        j.shift_x = (float)(1.5 * w - v[CENTER] - v[SHIFT_INSIDE]);
+        j.shift_y = (float)(1.5 * h - v[CENTER_Y] - v[SHIFT_INSIDE_Y]);
+    }
+    MsImage *const inputs[] = {&source, mask.input};
+    MsImage *const between[] = {ms_mask_between(&mask), filter ? &levels : NULL};
+    const int ok = ms_run(run, &j, inputs, ARRAY_SIZE(inputs), between, ARRAY_SIZE(between),
+                          &output, r->info, r->err, r->err_size);
+    free(block);
+    return ok;
+}
+
+// KaleidoRadial changes over time with a Rotate Inside Speed.
+static int radial_varying(const double *v) { return v[ROTATE_INSIDE_SPEED] != 0; }
+static const char *const radial_varying_params[] = {"rotate_inside_speed", NULL};
+
+static int render_polar(const MsRender *r) { return render_with(r, KIND_POLAR); }
+static int render_radial(const MsRender *r) { return render_with(r, KIND_RADIAL); }
+
+// The viewer: Center.
+static const MsOverlay overlay[] = {
+    {.kind = MS_OVERLAY_CROSSHAIR,
+     .colour = MS_OVERLAY_ORANGE,
+     .show = "ShowCenter",
+     .point = "center"},
+};
+
+const MsEffect ms_kaleidopolar_effect = {
+    .id = MS_ID("KaleidoPolar"),
+    .label = "MS_KaleidoPolar",
+    .description = "Polar kaleidoscope: the Source wrapped round a centre, repeated and mirrored.",
+    MS_CLIPS(clips),
+    MS_PARAMS(polar_params),
+    .render = render_polar,
+    MS_OVERLAYS(overlay),
+};
+
+const MsEffect ms_kaleidoradial_effect = {
+    .id = MS_ID("KaleidoRadial"),
+    .label = "MS_KaleidoRadial",
+    .description = "Radial kaleidoscope: mirrored wedges of the Source round a centre.",
+    MS_CLIPS(clips),
+    MS_PARAMS(radial_params),
+    .render = render_radial,
+    .varying = radial_varying,
+    .varying_params = radial_varying_params,
+    MS_OVERLAYS(overlay),
+};

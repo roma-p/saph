@@ -120,14 +120,19 @@ struct Reader {
     Expr read(Expr x, Expr y, Expr shift_x, Expr shift_y, Expr lod_x, Expr lod_y, Expr c) const {
         Wrapped px = wrap(cast<float>(x) + shift_x, lo_x, hi_x, wrap_x);
         Wrapped py = wrap(cast<float>(y) + shift_y, lo_y, hi_y, wrap_y);
+        return select(px.inside && py.inside, read_at(px.s, py.s, lod_x, lod_y, c), 0.0f);
+    }
+
+    // The same at Source position (sx, sy) already brought inside by the caller (its pixels
+    // past the edges read as the Wrap modes say).
+    Expr read_at(Expr sx, Expr sy, Expr lod_x, Expr lod_y, Expr c) const {
         Expr lx = select(filter != 0, min(lod_x, cast<float>(levels_x - 1)), 0.0f);
         Expr ly = select(filter != 0, min(lod_y, cast<float>(levels_y - 1)), 0.0f);
         Expr nx0 = cast<int>(floor(lx)), ny0 = cast<int>(floor(ly));
         Expr nx1 = cast<int>(ceil(lx)), ny1 = cast<int>(ceil(ly));
         Expr f = select(lx >= ly, lx - cast<float>(nx0), ly - cast<float>(ny0));
-        Expr warped = (1.0f - f) * level(nx0, ny0, px.s, py.s, c) +
-                      select(f > 0, f * level(nx1, ny1, px.s, py.s, c), 0.0f);
-        return select(px.inside && py.inside, warped, 0.0f);
+        return (1.0f - f) * level(nx0, ny0, sx, sy, c) +
+               select(f > 0, f * level(nx1, ny1, sx, sy, c), 0.0f);
     }
 };
 

@@ -67,4 +67,6 @@ EmbossShiny          EmbossShiny !Mask
 EmbossDistort        EmbossDistort !Mask
 EmbossGlass          EmbossGlass !Mask
 TextureNoiseEmboss   TextureNoiseEmboss !Mask
+KaleidoPolar         KaleidoPolar !Mask
+KaleidoRadial        KaleidoRadial !Mask
 CASES

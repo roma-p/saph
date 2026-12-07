@@ -120,3 +120,9 @@ EmbossGlass steps=3.7 distort_amount=2 --half --pad 3
 TextureNoiseEmboss
 TextureNoiseEmboss !Mask frequency=5 frequency_rel_x=1 octaves=3 seed=1.7 bumps_scale=4 bumps_threshold=0.4 bumps_smooth=0.004 shift_x=0.1 combine=5 bg_brightness=0.7 surface_color=1,0.6,0.3
 TextureNoiseEmboss combine=0 invert_mask=1 light_dir=0.5,0.5 hilight_size=2 --half --pad 3
+KaleidoPolar
+KaleidoPolar !Mask z_dist=2 rotate=30 stretch_x=2 stretch_y=0.5 inside_shift_y=0.05 angle_repeats=5 kaleido_amount=0.7 filter=0 crop_left=0.1
+KaleidoPolar center=0.3,0.6 invert_mask=1 --half --pad 3
+KaleidoRadial
+KaleidoRadial !Mask slices=3.5 rotate=20 rotate_kaleido=10 rotate_inside=15 shift_inside=0.4,0.6 wrap=1 filter=0
+KaleidoRadial wrap=0 z_dist=0.5 kaleido_amount=0.5 --half --pad 3

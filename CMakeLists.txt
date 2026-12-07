@@ -211,6 +211,9 @@ ms_kernel(emboss_shiny GENERATOR ms_emboss PARAMS light=shiny CPU GPU)
 ms_kernel(emboss_shift GENERATOR ms_emboss_shift CPU GPU)
 ms_kernel(emboss_warp GENERATOR ms_emboss_warp CPU GPU)
 ms_kernel(texture_noise_emboss GENERATOR ms_texture_noise_emboss CPU GPU)
+# MS_KaleidoPolar and MS_KaleidoRadial: their folds.
+ms_kernel(kaleido_polar GENERATOR ms_kaleido PARAMS fold=polar CPU GPU)
+ms_kernel(kaleido_radial GENERATOR ms_kaleido PARAMS fold=radial CPU GPU)
 # MS_SoftFocus.
 ms_kernel(softfocus GENERATOR ms_softfocus CPU GPU)
 # MS_TVDamage: the reception, the orthicon's bright parts, the screen, the picture's end.
