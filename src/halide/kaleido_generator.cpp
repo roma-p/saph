@@ -197,15 +197,23 @@ class KaleidoTiles : public KaleidoWarp<KaleidoTiles> {
 //          (outer - inner)
 //   fisheye: Center + q z (1 + amount u^2) / (1 + max(amount, 0)), u = |q| / (W / 2), turned
 //          by -Rotate, less Shift Orig
-enum class Map { polar, fisheye };
+//   waves: Center + z q + the sum of two waves: wave w moves the place by its amplitude (a
+//          vector, pixels) x sin(its wave vector . z q - its phase) (MS_WarpWaves2)
+enum class Map { polar, fisheye, waves };
 class PlaceWarp : public KaleidoWarp<PlaceWarp> {
   public:
-    GeneratorParam<Map> map{"map", Map::polar, {{"polar", Map::polar}, {"fisheye", Map::fisheye}}};
+    GeneratorParam<Map> map{
+        "map",
+        Map::polar,
+        {{"polar", Map::polar}, {"fisheye", Map::fisheye}, {"waves", Map::waves}}};
     Input<float> repeats{"repeats"};                             // polar: Angle Repeats
     Input<float> stretch_x{"stretch_x"}, stretch_y{"stretch_y"}; // polar
     Input<float> inner{"inner"}, outer{"outer"};                 // polar: the radii (pixels)
     Input<float> strength{"strength"}, zoom{"zoom"};             // fisheye: Amount, Z Dist
     Input<float> shift_x{"shift_x"}, shift_y{"shift_y"};         // fisheye: Shift Orig
+    // waves: each wave's wave vector (radians per pixel), amplitude (pixels) and phase
+    Input<float> a_kx{"a_kx"}, a_ky{"a_ky"}, a_x{"a_x"}, a_y{"a_y"}, a_phase{"a_phase"};
+    Input<float> b_kx{"b_kx"}, b_ky{"b_ky"}, b_x{"b_x"}, b_y{"b_y"}, b_phase{"b_phase"};
     Output<Buffer<float, 3>> output{"output"};
 
     void generate() {
@@ -219,6 +227,11 @@ class PlaceWarp : public KaleidoWarp<PlaceWarp> {
             Expr t = 0.75f - (degrees(qy, qx) - rotate) / 360.0f;
             ux = w * repeats * (t - floor(t));
             uy = (sqrt(qx * qx + qy * qy) - inner) * h / (outer - inner);
+        } else if (map == Map::waves) {
+            Expr qx = zoom * px, qy = zoom * py;
+            Expr a = sin(a_kx * qx + a_ky * qy - a_phase), b = sin(b_kx * qx + b_ky * qy - b_phase);
+            ux = cx + qx + a * a_x + b * b_x;
+            uy = cy + qy + a * a_y + b * b_y;
         } else {
             Expr u2 = (px * px + py * py) / (0.25f * w * w);
             Expr g = zoom * (1.0f + strength * u2) / (1.0f + max(strength, 0.0f));

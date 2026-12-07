@@ -76,7 +76,7 @@ EFFECTS = {
     "WarpPolar": ("Distort.S_WarpPolar_v1", "WarpPolar_v1"),
     "WarpFishEye": ("Distort.S_WarpFishEye_v1", "WarpFishEye_v1"),
     "WarpPuff": ("Distort.S_WarpPuff_v1", "WarpPuff_v1"),
-    "WarpWaves2": ("Distort.S_WarpWaves2_v1", None),
+    "WarpWaves2": ("Distort.S_WarpWaves2_v1", "WarpWaves2_v1"),
     "DistortBlur": ("Distort.S_DistortBlur_v1", None),
     "WarpDrops": ("Distort.S_WarpDrops_v1", None),
     "Shake": ("Distort.S_Shake_v1", None),

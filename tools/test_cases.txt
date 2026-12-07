@@ -139,3 +139,6 @@ WarpFishEye amount=3 center=0.6,0.4 --half --pad 3
 WarpPuff
 WarpPuff !Mask direction=1 amount=1.5 smoothness=0.02 rotate_warp_dir=45 wrap_y=0
 WarpPuff smoothness=0 filter=0 --half --pad 3
+WarpWaves2
+WarpWaves2 !Mask A_amplitude=0.1 A_frequency=4 A_angle=70 A_displace_angle=90 A_phase_start=0.3 B_amplitude=0 z_dist=1.5 wrap_x=1 filter=0
+WarpWaves2 B_frequency=8 B_phase_speed=2 invert_mask=1 --half --pad 3

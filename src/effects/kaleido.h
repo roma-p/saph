@@ -11,7 +11,14 @@
 #include "engine/engine.h"
 
 // The kernels (MsKaleidoJob.kind).
-enum { MS_KALEIDO_POLAR, MS_KALEIDO_RADIAL, MS_KALEIDO_TILES, MS_WARP_POLAR, MS_WARP_FISHEYE };
+enum {
+    MS_KALEIDO_POLAR,
+    MS_KALEIDO_RADIAL,
+    MS_KALEIDO_TILES,
+    MS_WARP_POLAR,
+    MS_WARP_FISHEYE,
+    MS_WARP_WAVES
+};
 
 typedef struct {
     int kind;
@@ -25,6 +32,8 @@ typedef struct {
     float cell, scale, origin[2], source_turn, inside_zoom, pivot[2], inside_turn, inside[2];
     // the place warps (PlaceWarp): WarpPolar's radii, WarpFishEye's Amount
     float inner, outer, strength;
+    // MS_WarpWaves2: each wave's wave vector (radians per pixel), amplitude (pixels), phase
+    float wave[2][5]; // kx, ky, x, y, phase
 } MsKaleidoJob;
 
 // The kernels of `j` on `api` (an ms_run function).

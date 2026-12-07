@@ -166,3 +166,4 @@ Kaleido oct | MS_Kaleido | Pattern=3
 WarpPolar | MS_WarpPolar |
 WarpFishEye | MS_WarpFishEye |
 WarpPuff | MS_WarpPuff |
+WarpWaves2 | MS_WarpWaves2 |

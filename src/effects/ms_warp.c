@@ -354,3 +354,127 @@ const MsEffect ms_warppuff_effect = {
     MS_PARAMS(puff_params),
     .render = render_puff,
 };
+
+// ---------------------------------------------------------------- MS_WarpWaves2
+
+// Two waves (A, B) move the Source: wave w at the place q = Z Dist x (the pixel - the frame's
+// centre) moves it by Amplitude x W / 2 x sin(2 pi (2 Frequency / W) q . (its Angle) - 2 pi
+// (Phase Start + Phase Speed x seconds)) along its Angle + Displace Angle.
+enum {
+    V_WAVE,                 // A: amplitude, frequency, angle, displace angle, phase start, speed
+    V_Z_DIST = V_WAVE + 12, // (then B's six)
+    V_WRAP_X,
+    V_WRAP_Y,
+    V_FILTER,
+    V_BLUR_MASK,
+    V_INVERT_MASK,
+    V_MASK_USE,
+    V_CROP_LEFT, // right, top, bottom
+};
+enum { AMPLITUDE, FREQUENCY, ANGLE, DISPLACE_ANGLE, PHASE_START, PHASE_SPEED, WAVE_PARAMS };
+#define WAVE_PARAMS_OF(first, L, amp, freq, angle, speed)                                          \
+    [(first) +                                                                                     \
+        AMPLITUDE] = {.type = MS_PARAM_DOUBLE,                                                     \
+                      .name = L "_amplitude",                                                      \
+                      .label = L " Amplitude",                                                     \
+                      .hint = "How far wave " L " moves the Source.",                              \
+                      .def = (amp),                                                                \
+                      .min = 0.0,                                                                  \
+                      .max = MS_UNBOUNDED,                                                         \
+                      .display_max = 2.0},                                                         \
+        [(first) + FREQUENCY] = {.type = MS_PARAM_DOUBLE,                                          \
+                                 .name = L "_frequency",                                           \
+                                 .label = L " Frequency",                                          \
+                                 .hint = "How many of wave " L "'s crests across the frame.",      \
+                                 .def = (freq),                                                    \
+                                 .min = 0.0,                                                       \
+                                 .max = MS_UNBOUNDED,                                              \
+                                 .display_min = 0.1,                                               \
+                                 .display_max = 50.0},                                             \
+        [(first) + ANGLE] = {.type = MS_PARAM_ANGLE,                                               \
+                             .name = L "_angle",                                                   \
+                             .label = L " Angle",                                                  \
+                             .hint = "The direction wave " L " travels.",                          \
+                             .def = (angle),                                                       \
+                             .display_min = -360.0,                                                \
+                             .display_max = 360.0},                                                \
+        ANGLE_PARAM((first) + DISPLACE_ANGLE, L "_displace_angle", L " Displace Angle",            \
+                    "Turns the direction wave " L " moves the Source (0: along its travel)."),     \
+        [(first) +                                                                                 \
+            PHASE_START] = {.type = MS_PARAM_DOUBLE,                                               \
+                            .name = L "_phase_start",                                              \
+                            .label = L " Phase Start",                                             \
+                            .hint = "Shifts wave " L " along its travel (1: a whole wave).",       \
+                            .display_min = -5.0,                                                   \
+                            .display_max = 5.0},                                                   \
+        [(first) + PHASE_SPEED] = {.type = MS_PARAM_DOUBLE,                                        \
+                                   .name = L "_phase_speed",                                       \
+                                   .label = L " Phase Speed",                                      \
+                                   .hint = "How many waves " L " travels per second.",             \
+                                   .def = (speed),                                                 \
+                                   .display_min = -5.0,                                            \
+                                   .display_max = 5.0}
+static const MsParam waves_params[] = {
+    WAVE_PARAMS_OF(V_WAVE, "A", 0.06, 6.0, 45.0, 1.0),
+    WAVE_PARAMS_OF(V_WAVE + WAVE_PARAMS, "B", 0.12, 3.0, 15.0, -1.0),
+    [V_Z_DIST] = {.type = MS_PARAM_DOUBLE,
+                  .name = "z_dist",
+                  .label = "Z Dist",
+                  .hint = "Zooms out of the Source and the waves.",
+                  .def = 1.0,
+                  .min = 0.01,
+                  .max = MS_UNBOUNDED,
+                  .display_min = 0.1,
+                  .display_max = 5.0},
+    [V_WRAP_X] = MS_PARAM_WRAP_X(0),
+    [V_WRAP_Y] = MS_PARAM_WRAP_Y(0),
+    [V_FILTER] = MS_PARAM_WARP_FILTER(0),
+    MASK_PARAMS(V_MASK_USE, V_BLUR_MASK, V_INVERT_MASK),
+    CROP_PARAMS(V_CROP_LEFT),
+};
+
+static int render_waves(const MsRender *r) {
+    const double *v = r->values;
+    const double w = r->frame_width, pi = 3.14159265358979323846;
+    MsKaleidoJob j = {.kind = MS_WARP_WAVES,
+                      .filter = v[V_FILTER] != 0,
+                      .wrap_x = (int)v[V_WRAP_X],
+                      .wrap_y = (int)v[V_WRAP_Y],
+                      .crop = {(float)v[V_CROP_LEFT], (float)v[V_CROP_LEFT + 1],
+                               (float)v[V_CROP_LEFT + 3], (float)v[V_CROP_LEFT + 2]},
+                      .cx = (float)(0.5 * w),
+                      .cy = (float)(0.5 * r->frame_height),
+                      .amount = 1.0f,
+                      .zoom = (float)v[V_Z_DIST]};
+    for (int k = 0; k < 2; ++k) {
+        const double *p = v + V_WAVE + k * WAVE_PARAMS;
+        const double travel = p[ANGLE] * pi / 180.0,
+                     moves = (p[ANGLE] + p[DISPLACE_ANGLE]) * pi / 180.0;
+        const double wavenumber = 2.0 * pi * 2.0 * p[FREQUENCY] / fmax(w, 1.0);
+        const double amp = p[AMPLITUDE] * 0.5 * w;
+        const double phase = p[PHASE_START] + p[PHASE_SPEED] * r->time / 24.0;
+        j.wave[k][0] = (float)(wavenumber * cos(travel));
+        j.wave[k][1] = (float)(wavenumber * sin(travel));
+        j.wave[k][2] = (float)(amp * cos(moves));
+        j.wave[k][3] = (float)(amp * sin(moves));
+        j.wave[k][4] = (float)(2.0 * pi * (phase - floor(phase))); // (a whole number: the same)
+    }
+    return ms_kaleido_render(r, &j, v[V_MASK_USE], v[V_INVERT_MASK], v[V_BLUR_MASK]);
+}
+
+// The waves move over time with a Phase Speed.
+static int waves_varying(const double *v) {
+    return v[V_WAVE + PHASE_SPEED] != 0 || v[V_WAVE + WAVE_PARAMS + PHASE_SPEED] != 0;
+}
+static const char *const waves_varying_params[] = {"A_phase_speed", "B_phase_speed", NULL};
+
+const MsEffect ms_warpwaves2_effect = {
+    .id = MS_ID("WarpWaves2"),
+    .label = "MS_WarpWaves2",
+    .description = "Two waves rippling the Source, each its own direction, size and speed.",
+    MS_CLIPS(clips),
+    MS_PARAMS(waves_params),
+    .render = render_waves,
+    .varying = waves_varying,
+    .varying_params = waves_varying_params,
+};

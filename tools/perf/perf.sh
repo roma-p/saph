@@ -73,4 +73,5 @@ Kaleido              Kaleido !Mask
 WarpPolar            WarpPolar !Mask
 WarpFishEye          WarpFishEye !Mask
 WarpPuff             WarpPuff !Mask
+WarpWaves2           WarpWaves2 !Mask
 CASES

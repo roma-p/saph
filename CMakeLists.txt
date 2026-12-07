@@ -218,6 +218,7 @@ ms_kernel(kaleido_tiles GENERATOR ms_kaleido_tiles CPU GPU)
 # MS_WarpPolar and MS_WarpFishEye: their places.
 ms_kernel(place_warp_polar GENERATOR ms_place_warp PARAMS map=polar CPU GPU)
 ms_kernel(place_warp_fisheye GENERATOR ms_place_warp PARAMS map=fisheye CPU GPU)
+ms_kernel(place_warp_waves GENERATOR ms_place_warp PARAMS map=waves CPU GPU)
 # MS_SoftFocus.
 ms_kernel(softfocus GENERATOR ms_softfocus CPU GPU)
 # MS_TVDamage: the reception, the orthicon's bright parts, the screen, the picture's end.

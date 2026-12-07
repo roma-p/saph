@@ -254,14 +254,21 @@ int ms_kaleido_run(MsApi api, void *user) {
             MS_FLOAT("pivot_x", j->pivot[0]), MS_FLOAT("pivot_y", j->pivot[1]),
             MS_FLOAT("inside_turn", j->inside_turn), MS_FLOAT("inside_x", j->inside[0]),
             MS_FLOAT("inside_y", j->inside[1]), MS_IMAGE("output", j->output));
-    if (j->kind == MS_WARP_POLAR || j->kind == MS_WARP_FISHEYE)
-        return MS_KERNEL(j->kind == MS_WARP_POLAR ? MS_K_PLACE_WARP_POLAR : MS_K_PLACE_WARP_FISHEYE,
+    if (j->kind >= MS_WARP_POLAR)
+        return MS_KERNEL(j->kind == MS_WARP_POLAR     ? MS_K_PLACE_WARP_POLAR
+                         : j->kind == MS_WARP_FISHEYE ? MS_K_PLACE_WARP_FISHEYE
+                                                      : MS_K_PLACE_WARP_WAVES,
                          api, WARP_ARGS(j, levels, levels_x, levels_y),
                          MS_FLOAT("repeats", j->repeats), MS_FLOAT("stretch_x", j->stretch_x),
                          MS_FLOAT("stretch_y", j->stretch_y), MS_FLOAT("inner", j->inner),
                          MS_FLOAT("outer", j->outer), MS_FLOAT("strength", j->strength),
                          MS_FLOAT("zoom", j->zoom), MS_FLOAT("shift_x", j->shift_x),
-                         MS_FLOAT("shift_y", j->shift_y), MS_IMAGE("output", j->output));
+                         MS_FLOAT("shift_y", j->shift_y), MS_FLOAT("a_kx", j->wave[0][0]),
+                         MS_FLOAT("a_ky", j->wave[0][1]), MS_FLOAT("a_x", j->wave[0][2]),
+                         MS_FLOAT("a_y", j->wave[0][3]), MS_FLOAT("a_phase", j->wave[0][4]),
+                         MS_FLOAT("b_kx", j->wave[1][0]), MS_FLOAT("b_ky", j->wave[1][1]),
+                         MS_FLOAT("b_x", j->wave[1][2]), MS_FLOAT("b_y", j->wave[1][3]),
+                         MS_FLOAT("b_phase", j->wave[1][4]), MS_IMAGE("output", j->output));
     return MS_KERNEL(j->kind == KIND_POLAR ? MS_K_KALEIDO_POLAR : MS_K_KALEIDO_RADIAL, api,
                      WARP_ARGS(j, levels, levels_x, levels_y), MS_FLOAT("zoom", j->zoom),
                      MS_FLOAT("repeats", j->repeats), MS_FLOAT("stretch_x", j->stretch_x),
