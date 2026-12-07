@@ -61,4 +61,5 @@ FlickerMatchColor    FlickerMatchColor
 Flicker              Flicker
 TVDamage             TVDamage !Mask
 TVDamage_Orthicon    TVDamage !Mask orthicon=1
+SoftFocus            SoftFocus !Mask
 CASES

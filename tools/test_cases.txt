@@ -102,3 +102,6 @@ TVDamage
 TVDamage !Mask reception_master=1 vertical_hold=1 horizontal_hold=1 fast_forward_amount=1 tape_dropout_brightness=1 dropout_y_threshold=0.2 orthicon=2 darks_width=1
 TVDamage !Mask Mode=1 hue_shift=0.3 saturation=0.5 tint_darks=0.2 fish_eye=-2 turn_off=0.5 tv_pixels=40 num_ghosts=30 vary_position=1
 TVDamage turn_off=0.1 fish_eye=3 downsample=0 invert_mask=1 --half --pad 3
+SoftFocus
+SoftFocus !Mask soft_width=0.05 width_rel_x=2 mix_with_blurred=0.3 mix_with_source=0.2 brightness=1.5 offset_darks=-0.3 subpixel=0
+SoftFocus mask_use=1 invert_mask=1 blur_mask=0.02 --half --pad 3

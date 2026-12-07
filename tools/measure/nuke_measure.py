@@ -64,6 +64,15 @@ EFFECTS = {
     "JpegDamage": ("Stylize.S_JpegDamage_v1", "JpegDamage_v1"),
     "PixelSort": ("Stylize.S_PixelSort_v1", "PixelSort_v1"),
     "Mosaic": ("Stylize.S_Mosaic_v1", "Mosaic_v1"),
+    "Kaleido": ("Stylize.S_Kaleido_v1", None),
+    "KaleidoPolar": ("Stylize.S_KaleidoPolar_v1", None),
+    "KaleidoRadial": ("Stylize.S_KaleidoRadial_v1", None),
+    "SoftFocus": ("BlurSharpen.S_SoftFocus_v1", "SoftFocus_v1"),
+    "Emboss": ("Stylize.S_Emboss_v1", None),
+    "EmbossDistort": ("Stylize.S_EmbossDistort_v1", None),
+    "EmbossGlass": ("Stylize.S_EmbossGlass_v1", None),
+    "EmbossShiny": ("Stylize.S_EmbossShiny_v1", None),
+    "TextureNoiseEmboss": ("Render.S_TextureNoiseEmboss_v1", None),
 }
 # MillSaph's input for each of the reference node's, where they differ (None: MillSaph has
 # none; that input of a job is left out on MillSaph's node).
