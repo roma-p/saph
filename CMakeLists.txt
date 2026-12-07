@@ -261,8 +261,8 @@ foreach(name rack_defocus_prepare rack_defocus_soften rack_defocus_kernel rack_d
              rack_defocus_show)
   ms_kernel(${name} GENERATOR ms_${name} CPU GPU)
 endforeach()
-# MS_Distort.
-foreach(name distort_shift distort_levels distort_warp)
+# MS_Distort, MS_DistortBlur.
+foreach(name distort_shift distort_levels distort_warp distort_blur)
   ms_kernel(${name} GENERATOR ms_${name} CPU GPU)
 endforeach()
 # MS_EdgeAwareBlur, the Domain Transform filter: Sharp and Softer have a GPU version (in

@@ -79,10 +79,16 @@ int ms_warp_make_levels(MsApi api, MsImage *source, MsImage *levels, double lod_
 // shifted by the slope of a lens (the luma of clip `lens_clip`, or the Source's: -1), blurred
 // by `blur_lens` pixels (its slope x 1 + 80 blur / W), by `amount` x 0.005 x W^2 x the slope,
 // scaled by (rel_x, rel_y) and turned by `rotate` degrees, rounded to 1/256 pixel (`fine`: the
-// amount / 100).
+// amount / 100). With `blur` (MS_DistortBlur): the Source averaged along the shift at Amount
+// 1, v, from (warp - blur / 2) v to (warp + blur / 2) v (`subpixel`: the segment's pixels
+// weighted by how much of them it covers, else one sample per pixel rounded; the mask scales
+// v; Filter and Apply Mask unused).
 typedef struct {
     double amount, rel_x, rel_y, rotate, blur_lens;
     int fine;
+    int blur;
+    double blur_amount, warp_amount;
+    int subpixel;
     double crop[4]; // left, right, bottom, top (pixels)
     int wrap_x, wrap_y, filter, mask_lens, pre_effect, gpu;
     int lens_clip, mask_clip;

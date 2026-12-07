@@ -10,6 +10,7 @@
 MS_EFFECT(BandPass, bandpass, 16000, 0)
 MS_EFFECT(EdgeAwareBlur, edgeawareblur, 16001, 0)
 MS_EFFECT(Distort, distort, 16002, 0)
+MS_EFFECT(DistortBlur, distortblur, 16029, 0)
 MS_EFFECT(Mosaic, mosaic, 16003, 0)
 MS_EFFECT(Glow, glow, 16004, 1)
 MS_EFFECT(EdgeBlur, edgeblur, 16005, 0)

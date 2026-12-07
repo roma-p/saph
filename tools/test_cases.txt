@@ -25,6 +25,10 @@ EdgeAwareBlur --half --pad 3
 EdgeAwareBlur blur_type=1 --half
 Distort blur_mask=0.05 --half
 Distort enable_gpu=0 --half --pad 2
+DistortBlur
+DistortBlur enable_gpu=0
+DistortBlur !Lens subpixel=0 warp_amount=0.7 rotate_blur_dir=37 wrap_x=1 wrap_y=0 crop_left=0.1 crop_top=0.2
+DistortBlur blur_amount=0 warp_amount=-1.2 amount_rel_x=3 invert_mask=1 blur_mask=0.05 --half --pad 3
 Mosaic
 Mosaic pixel_frequency=17 pixel_rel_height=1.37 pixel_shift_x=0.003 pixel_shift_y=-0.01 smooth_colors=0.01 crop_left=0.1 crop_top=0.2 blur_mask=0.02 mask_use=1 invert_mask=1 mix_with_source=0.3
 Mosaic !Mask smooth_colors=0.2 crop_left=0.9 crop_right=0.5 pixel_frequency=4

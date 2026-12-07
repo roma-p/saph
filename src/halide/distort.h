@@ -71,6 +71,18 @@ inline Wrapped wrap(Expr s, Expr lo, Expr hi, Expr mode) {
     return {select(mode == 0, s, mode == 1, tile, reflect), n > 0 && (mode != 0 || no)};
 }
 
+// Coordinate s mirrored about lo and hi into [lo, hi] (Reflect without the clamp of wrap).
+inline Expr mirror(Expr s, Expr lo, Expr hi) {
+    Expr n = hi - lo;
+    Expr t = s - lo;
+    t = t - 2.0f * n * floor(t / (2.0f * n));
+    return lo + select(t > n, 2.0f * n - t, t);
+}
+
+// The same about the pixels' outer edges (lo - 1/2 and hi - 1/2, pixel i centred at i): pixel
+// lo - 1 reads lo, hi reads hi - 1.
+inline Expr reflect_pixels(Expr s, Expr lo, Expr hi) { return mirror(s + 0.5f, lo, hi) - 0.5f; }
+
 // Pixel read for index i of a level `length` pixels long whose pixels cover 2^n Source
 // pixels (the crop [lo_s, hi_s) in Source pixels); -1 for transparent (Wrap No).
 inline Expr tap(Expr i, Expr length, Expr n, Expr lo_s, Expr hi_s, Expr mode) {
