@@ -10,6 +10,7 @@
 
 #include "Halide.h"
 #include "blur.h"
+#include "distort.h"
 #include "mask.h"
 #include "shared.h"
 
@@ -19,36 +20,7 @@ namespace {
 
 Var x("x"), y("y"), c("c");
 
-constexpr int MAX_LEVELS = 16; // reduced copies per axis, at most (2^15 pixels)
-
-// Level of detail for a footprint of d pixels: log2 with a linear step between powers of
-// two (level n at d = 2^n), 0 below 1. Exact: from the float's exponent and mantissa.
-Expr fast_log2(Expr d) {
-    Expr bits = reinterpret<int>(d);
-    Expr exponent = (bits >> 23) - 127;
-    Expr mantissa = reinterpret<float>((bits & 0x7fffff) | 0x3f800000); // in [1, 2)
-    return select(d <= 1.0f, 0.0f, cast<float>(exponent) + mantissa - 1.0f);
-}
-
-// How fast the shift changes along one axis: its two components combined as max + min / 2.
-Expr footprint(Expr a, Expr b) {
-    a = abs(a);
-    b = abs(b);
-    return max(a, b) + 0.5f * min(a, b);
-}
-
-// 2^-n, exactly: GPU code is compiled with fast math, where x / 2^n can be a bit off (and a
-// bit off moves a shift rounded to 1/256 pixel). Divisions by powers of two are written as
-// products with this.
-Expr inverse_power_of_two(Expr n) { return reinterpret<float>((127 - n) << 23); }
-
-// Where level n starts along an axis of `length` pixels, in the image of all the levels.
-Expr level_offset(Expr length, Expr n) {
-    Expr o = 0;
-    for (int k = 0; k < MAX_LEVELS - 1; ++k)
-        o += select(k < n, length >> k, 0);
-    return o;
-}
+using namespace ms_distort;
 
 } // namespace
 
@@ -91,14 +63,9 @@ class DistortShift : public Generator<DistortShift> {
         auto round = [](Expr e) { return floor(e * 256.0f + 0.5f) * (1.0f / 256.0f); };
         s(x, y) = {round(cos_r * vx - sin_r * vy), round(sin_r * vx + cos_r * vy)};
 
-        // Level of detail per axis, from the derivatives of the shift (central differences,
-        // one-sided at the borders).
-        Expr hx = select(xr - xl == 2, 0.5f, 1.0f), hy = select(yt - yb == 2, 0.5f, 1.0f);
+        // Level of detail per axis, from the derivatives of the shift (distort.h).
         Func lod("lod");
-        lod(x, y) = {fast_log2(footprint((s(xr, y)[0] - s(xl, y)[0]) * hx,
-                                         (s(xr, y)[1] - s(xl, y)[1]) * hx)),
-                     fast_log2(footprint((s(x, yt)[0] - s(x, yb)[0]) * hy,
-                                         (s(x, yt)[1] - s(x, yb)[1]) * hy))};
+        lod(x, y) = ms_distort::lod(s, x, y, width, height);
         shift(x, y, c) = mux(c, {s(x, y)[0], s(x, y)[1], lod(x, y)[0], lod(x, y)[1]});
 
         // Largest level of detail: per row, then over the rows.
@@ -214,75 +181,17 @@ class DistortWarp : public Generator<DistortWarp> {
     Input<int> has_mask{"has_mask"}, pre_effect{"pre_effect"};
     Output<Buffer<float, 3>> output{"output"};
 
-    // Coordinate s brought inside [lo, hi) with the wrap mode: Tile repeats the pixels,
-    // Reflect mirrors them about lo and hi. `inside`: false if nothing can be read there
-    // (Wrap No, more than a pixel outside, or nothing left by the crop).
-    struct Wrapped {
-        Expr s, inside;
-    };
-    static Wrapped wrap(Expr s, Expr lo, Expr hi, Expr mode) {
-        Expr n = hi - lo;
-        auto mod = [](Expr a, Expr b) { return a - b * floor(a / b); };
-        Expr tile = lo + mod(s - lo, n);
-        Expr reflect = lo + mod(s - lo, 2.0f * n);
-        reflect = select(reflect > hi, 2.0f * hi - reflect, reflect);
-        reflect = min(reflect, hi - 1.0f);
-        Expr no = s > lo - 1.0f && s < hi;
-        return {select(mode == 0, s, mode == 1, tile, reflect), n > 0 && (mode != 0 || no)};
-    }
-
-    // Pixel read for index i of a level `length` pixels long whose pixels cover 2^n Source
-    // pixels (the crop [lo_s, hi_s) in Source pixels); -1 for transparent (Wrap No).
-    static Expr tap(Expr i, Expr length, Expr n, Expr lo_s, Expr hi_s, Expr mode) {
-        Expr lo = cast<int>(ceil(lo_s * inverse_power_of_two(n)));
-        Expr hi = min(cast<int>(floor(hi_s * inverse_power_of_two(n))), length);
-        hi = max(hi, lo + 1);
-        Expr outside = select(mode == 0, -1, mode == 1, select(i < lo, i + (hi - lo), i - (hi - lo)),
-                              select(i < lo, lo, hi - 1));
-        return select(i >= lo && i < hi, i, outside);
-    }
-
     void generate() {
         Expr width = source.width(), height = source.height();
         Expr lo_x = crop_l, hi_x = cast<float>(width) - crop_r;
         Expr lo_y = crop_b, hi_y = cast<float>(height) - crop_t;
         Expr levels_width = levels.width() - 1, levels_height = levels.height() - 1;
 
-        // Bilinear sample of level (nx, ny) at Source position (sx, sy), channel c.
-        auto level = [&](Expr nx, Expr ny, Expr sx, Expr sy) {
-            Expr w = width >> nx, h = height >> ny;
-            Expr ox = level_offset(width, nx), oy = level_offset(height, ny);
-            Expr qx = (sx + 0.5f) * inverse_power_of_two(nx) - 0.5f;
-            Expr qy = (sy + 0.5f) * inverse_power_of_two(ny) - 0.5f;
-            Expr fx = floor(qx), fy = floor(qy);
-            Expr ix = cast<int>(fx), iy = cast<int>(fy);
-            Expr sum = 0.0f;
-            for (int j = 0; j < 2; ++j) {
-                Expr wy = j == 0 ? 1.0f - (qy - fy) : qy - fy;
-                Expr ty = tap(iy + j, h, ny, lo_y, hi_y, wrap_y);
-                for (int i = 0; i < 2; ++i) {
-                    Expr wx = i == 0 ? 1.0f - (qx - fx) : qx - fx;
-                    Expr tx = tap(ix + i, w, nx, lo_x, hi_x, wrap_x);
-                    Expr value = levels(clamp(ox + tx, 0, levels_width),
-                                        clamp(oy + ty, 0, levels_height), c);
-                    sum += select(tx >= 0 && ty >= 0, wx * wy * value, 0.0f);
-                }
-            }
-            return sum;
-        };
-
+        const Reader reader{Func(levels), width,  height,   levels_width, levels_height,
+                            wrap_x,       wrap_y, lo_x,     hi_x,         lo_y,
+                            hi_y,         filter, levels_x, levels_y};
         Expr sh_x = shift(x, y, 0), sh_y = shift(x, y, 1);
-        Wrapped px = wrap(cast<float>(x) + sh_x, lo_x, hi_x, wrap_x);
-        Wrapped py = wrap(cast<float>(y) + sh_y, lo_y, hi_y, wrap_y);
-        // Levels below and above, blended by the fraction of the larger level.
-        Expr lx = select(filter != 0, min(shift(x, y, 2), cast<float>(levels_x - 1)), 0.0f);
-        Expr ly = select(filter != 0, min(shift(x, y, 3), cast<float>(levels_y - 1)), 0.0f);
-        Expr nx0 = cast<int>(floor(lx)), ny0 = cast<int>(floor(ly));
-        Expr nx1 = cast<int>(ceil(lx)), ny1 = cast<int>(ceil(ly));
-        Expr f = select(lx >= ly, lx - cast<float>(nx0), ly - cast<float>(ny0));
-        Expr warped = (1.0f - f) * level(nx0, ny0, px.s, py.s) +
-                      select(f > 0, f * level(nx1, ny1, px.s, py.s), 0.0f);
-        warped = select(px.inside && py.inside, warped, 0.0f);
+        Expr warped = reader.read(x, y, sh_x, sh_y, shift(x, y, 2), shift(x, y, 3), c);
 
         // The mask: at this pixel (Post-effect), or moved with the image (Pre-effect).
         Wrapped mx = wrap(cast<float>(x) + sh_x, 0.0f, cast<float>(width), select(wrap_x == 1, 1, 2));

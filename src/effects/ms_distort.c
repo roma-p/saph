@@ -25,6 +25,7 @@
 #include "common/mask.h"
 #include "effects/input.h"
 #include "effects/mask_input.h"
+#include "effects/warp.h"
 #include "engine/engine.h"
 
 // Inputs: clip, label in the host, value where there is no image, optional, mask.
@@ -35,10 +36,7 @@ static const MsClip clips[] = {
 };
 enum { SOURCE, LENS, MASK };
 
-enum { WRAP_NO, WRAP_TILE, WRAP_REFLECT };
-
 static const char *const apply[] = {"Post-effect", "Pre-effect"};
-static const char *const wraps[] = {"No", "Tile", "Reflect"};
 enum {
     APPLY_MASK,
     MASK_LENS,
@@ -95,82 +93,22 @@ static const MsParam params[] = {
                 .display_max = 360.0},
     MS_RELATIVE(REL_X, "amount_rel_x", "Amount Rel X", "Relative horizontal distortion.", 1.0),
     MS_RELATIVE(REL_Y, "amount_rel_y", "Amount Rel Y", "Relative vertical distortion.", 1.0),
-    [WRAP_X] = {.type = MS_PARAM_CHOICE,
-                .name = "wrap_x",
-                .label = "Wrap X",
-                .hint = "What is shown when the warp reads beyond the left or right edge.",
-                .def = WRAP_REFLECT,
-                .entries = wraps,
-                .entry_count = 3},
-    [WRAP_Y] = {.type = MS_PARAM_CHOICE,
-                .name = "wrap_y",
-                .label = "Wrap Y",
-                .hint = "What is shown when the warp reads beyond the top or bottom edge.",
-                .def = WRAP_REFLECT,
-                .entries = wraps,
-                .entry_count = 3},
-    [FILTER] = {.type = MS_PARAM_BOOL,
-                .name = "filter",
-                .label = "Filter",
-                .hint = "Smooths the Source where the warp shrinks it, to avoid aliasing.",
-                .def = 1},
+    [WRAP_X] = MS_PARAM_WRAP_X(0),
+    [WRAP_Y] = MS_PARAM_WRAP_Y(0),
+    [FILTER] = MS_PARAM_WARP_FILTER(0),
     MS_WIDTH(BLUR_MASK, "blur_mask", "Blur Mask", "Blurs the Mask.", 0.0, 0.25),
     [INVERT_MASK] = MS_PARAM_INVERT_MASK("Apply the effect where the Mask is black."),
     [MASK_USE] = MS_PARAM_MASK_USE,
-    [CROP_LEFT] = {.type = MS_PARAM_WIDTH,
-                   .name = "crop_left",
-                   .label = "Crop Left",
-                   .hint = "Ignore this part of the Source on the left.",
-                   .min = 0.0,
-                   .max = 1.0,
-                   .display_max = 1.0},
-    [CROP_RIGHT] = {.type = MS_PARAM_WIDTH,
-                    .name = "crop_right",
-                    .label = "Crop Right",
-                    .hint = "Ignore this part of the Source on the right.",
-                    .min = 0.0,
-                    .max = 1.0,
-                    .display_max = 1.0},
-    [CROP_TOP] = {.type = MS_PARAM_HEIGHT,
-                  .name = "crop_top",
-                  .label = "Crop Top",
-                  .hint = "Ignore this part of the Source at the top.",
-                  .min = 0.0,
-                  .max = 1.0,
-                  .display_max = 1.0},
-    [CROP_BOTTOM] = {.type = MS_PARAM_HEIGHT,
-                     .name = "crop_bottom",
-                     .label = "Crop Bottom",
-                     .hint = "Ignore this part of the Source at the bottom.",
-                     .min = 0.0,
-                     .max = 1.0,
-                     .display_max = 1.0},
+    [CROP_LEFT] = MS_PARAM_CROP_LEFT(0),
+    [CROP_RIGHT] = MS_PARAM_CROP_RIGHT(0),
+    [CROP_TOP] = MS_PARAM_CROP_TOP(0),
+    [CROP_BOTTOM] = MS_PARAM_CROP_BOTTOM(0),
     [ENABLE_GPU] = {.type = MS_PARAM_BOOL,
                     .name = "enable_gpu",
                     .label = "Enable GPU",
                     .hint = "Render on the GPU; off renders on the CPU (same result).",
                     .def = 1},
 };
-
-#define MAX_LEVELS 16 // reduced copies per axis, at most (distort_generator.cpp)
-
-// ---------------------------------------------------------------- Halide
-
-// Number of reduced copies along an axis of n pixels (down to 1 pixel).
-static int max_levels(int n) {
-    int levels = 1;
-    while (levels < MAX_LEVELS && (n >> levels) >= 1)
-        ++levels;
-    return levels;
-}
-
-// Size along an axis of `length` pixels of the image holding levels 0 to count - 1.
-static int levels_size(int length, int count) {
-    int size = 0;
-    for (int n = 0; n < count; ++n)
-        size += length >> n;
-    return size;
-}
 
 // One render: the images and settings of the kernels (src/halide/distort_generator.cpp,
 // mask_generator.cpp).
@@ -200,12 +138,6 @@ static int run_shift(MsApi api, const Job *j) {
         MS_FLOAT("amount", j->amount * j->lens_gain), MS_FLOAT("rel_x", j->rel_x),
         MS_FLOAT("rel_y", j->rel_y), MS_FLOAT("cos_r", j->cos_r), MS_FLOAT("sin_r", j->sin_r),
         MS_IMAGE("shift", j->shift), MS_IMAGE("largest_lod", j->largest));
-}
-
-static int run_levels(MsApi api, const Job *j, int levels_x, int levels_y) {
-    return MS_KERNEL(MS_K_DISTORT_LEVELS, api, MS_IMAGE("source", j->source),
-                     MS_INT("levels_x", levels_x), MS_INT("levels_y", levels_y),
-                     MS_IMAGE("output", j->levels));
 }
 
 static int run_warp(MsApi api, const Job *j, MsImage *levels, int levels_x, int levels_y) {
@@ -240,20 +172,9 @@ static int run(MsApi api, void *user) {
         if (status != 0)
             return status;
         const float *largest = (const float *)j->largest->b.host;
-        levels_x = (int)ceil(largest[0]) + 1;
-        levels_y = (int)ceil(largest[1]) + 1;
-        if (levels_x > max_levels(j->width))
-            levels_x = max_levels(j->width);
-        if (levels_y > max_levels(j->height))
-            levels_y = max_levels(j->height);
-        const int w = levels_size(j->width, levels_x), h = levels_size(j->height, levels_y);
         levels = j->levels;
-        levels->dim[0].extent = w;
-        levels->dim[1].extent = h;
-        levels->dim[1].stride = w * 4;
-        status = ms_image_device(levels, api); // now that its size is known
-        if (status == 0)
-            status = run_levels(api, j, levels_x, levels_y);
+        status = ms_warp_make_levels(api, j->source, levels, largest[0], largest[1], j->width,
+                                     j->height, &levels_x, &levels_y);
         if (status != 0)
             return status;
     }
@@ -295,9 +216,7 @@ static int render(const MsRender *r) {
     // Between the kernels: the shift (4 values per pixel), with the Filter the levels (at most
     // 4 times the image; only the part the levels need is written, the rest never touched),
     // the mask value.
-    const size_t levels_floats = job.filter ? (size_t)levels_size(width, max_levels(width)) *
-                                                  levels_size(height, max_levels(height)) * 4
-                                            : 0;
+    const size_t levels_floats = job.filter ? ms_warp_levels_floats(width, height) : 0;
     const size_t floats[] = {(size_t)width * height * 4, levels_floats, ms_mask_floats(r, MASK)};
     float *block = malloc(ms_parts_size(floats, ARRAY_SIZE(floats))), *part[ARRAY_SIZE(floats)];
     if (!block)
