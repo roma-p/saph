@@ -66,4 +66,5 @@ Emboss               Emboss !Mask
 EmbossShiny          EmbossShiny !Mask
 EmbossDistort        EmbossDistort !Mask
 EmbossGlass          EmbossGlass !Mask
+TextureNoiseEmboss   TextureNoiseEmboss !Mask
 CASES

@@ -156,3 +156,5 @@ EmbossDistort | MS_EmbossDistort |
 EmbossDistort nofilter | MS_EmbossDistort | filter=0
 EmbossGlass | MS_EmbossGlass |
 EmbossGlass 20 steps | MS_EmbossGlass | steps=20
+TextureNoiseEmboss | MS_TextureNoiseEmboss |
+TextureNoiseEmboss fine | MS_TextureNoiseEmboss | frequency=20 octaves=10

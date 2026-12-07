@@ -72,7 +72,7 @@ EFFECTS = {
     "EmbossDistort": ("Stylize.S_EmbossDistort_v1", "EmbossDistort_v1"),
     "EmbossGlass": ("Stylize.S_EmbossGlass_v1", "EmbossGlass_v1"),
     "EmbossShiny": ("Stylize.S_EmbossShiny_v1", "EmbossShiny_v1"),
-    "TextureNoiseEmboss": ("Render.S_TextureNoiseEmboss_v1", None),
+    "TextureNoiseEmboss": ("Render.S_TextureNoiseEmboss_v1", "TextureNoiseEmboss_v1"),
 }
 # MillSaph's input for each of the reference node's, where they differ (None: MillSaph has
 # none; that input of a job is left out on MillSaph's node).

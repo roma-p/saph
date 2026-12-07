@@ -12,6 +12,7 @@
 #include "Halide.h"
 #include "distort.h"
 #include "emboss.h"
+#include "noise.h"
 #include "shared.h"
 
 using namespace Halide;
@@ -66,17 +67,10 @@ class Emboss : public Generator<Emboss> {
                          0.01f * gain * (gx * dx + gy * dy);
             lit = s * shade * colour;
         } else {
-            // n = normalize(-k gx, -k gy, 1), k = gain x frame / 200; l = normalize(dx, dy,
-            // frame / 4); the Source x max(n.l, 0) plus Phong's highlight towards the viewer
-            // (0, 0, 1): max(2 (n.l) n_z - l_z, 0)^exponent
-            Expr k = gain * frame / 200.0f;
-            Expr nxv = -k * gx, nyv = -k * gy;
-            Expr inv_n = 1.0f / sqrt(nxv * nxv + nyv * nyv + 1.0f);
-            Expr lz = 0.25f * frame;
-            Expr inv_l = 1.0f / sqrt(dx * dx + dy * dy + lz * lz);
-            Expr ndl = (nxv * dx + nyv * dy + lz) * inv_n * inv_l;
-            Expr reflected = max(2.0f * ndl * inv_n - lz * inv_l, 0.0f);
-            lit = (s * max(ndl, 0.0f) + hilight * pow(reflected, exponent)) * colour;
+            // k = gain x frame / 200, the light's height frame / 4 (emboss.h shiny)
+            const ms_emboss::Shiny l =
+                ms_emboss::shiny(gx, gy, gain * frame / 200.0f, dx, dy, 0.25f * frame, exponent);
+            lit = (s * l.diffuse + hilight * l.highlight) * colour;
         }
         // (alpha: the lit image's, the warped Source's for the warps)
         Expr mk = mask_value(x, y), under = base(x, y, c);
@@ -215,6 +209,78 @@ class EmbossWarp : public Generator<EmbossWarp> {
     }
 };
 
+// MS_TextureNoiseEmboss: a relief of noise (heights 0.5 + 0.5 x fbm of Perlin noise,
+// persistence 1/2: noise.h), lit as EmbossShiny's (emboss.h shiny) in the Surface Color,
+// combined with the Bg (x Bg Brightness), mixed over the Bg by the mask value.
+class TextureNoiseEmboss : public Generator<TextureNoiseEmboss> {
+  public:
+    Input<Buffer<float, 3>> bg{"bg"};
+    Input<Buffer<float, 2>> mask_value{"mask_value"};
+    // The noise at pixel (x, y): fbm((x - shift_x) x freq_x, (y - shift_y) x freq_y), at
+    // depth `seed`, `octaves` of them
+    Input<float> freq_x{"freq_x"}, freq_y{"freq_y"}, shift_x{"shift_x"}, shift_y{"shift_y"};
+    Input<float> seed{"seed"};
+    Input<int> octaves{"octaves"};
+    Input<float> height{"height"}; // the bumps: the noise's heights x this
+    Input<float> threshold{"threshold"};
+    Input<int> nx{"nx"}, ny{"ny"};
+    Input<float> fx{"fx"}, fy{"fy"};
+    Input<float> gain{"gain"}; // the slope's: Bumps Scale x (1 + 80 x Bumps Smooth / frame)
+    Input<float> dx{"dx"}, dy{"dy"}, frame{"frame"};
+    Input<float> surface_r{"surface_r"}, surface_g{"surface_g"}, surface_b{"surface_b"};
+    Input<float> gain_r{"gain_r"}, gain_g{"gain_g"}, gain_b{"gain_b"}; // Brightness x Light Color
+    Input<float> hilight{"hilight"}, exponent{"exponent"};
+    Input<float> bg_brightness{"bg_brightness"};
+    // 0 Texture Only, 1 Mult, 2 Add, 3 Screen, 4 Difference, 5 Overlay
+    Input<int> combine{"combine"};
+    Output<Buffer<float, 3>> output{"output"};
+
+    void generate() {
+        const bool gpu = get_target().has_gpu_feature();
+        Expr width = bg.width(), height_ = bg.height();
+        Func h("noise_height");
+        h(x, y) = 0.5f + 0.5f * ms_noise::fbm((cast<float>(x) - shift_x) * freq_x,
+                                              (cast<float>(y) - shift_y) * freq_y, seed, octaves,
+                                              0.5f, 10, "octave");
+        std::vector<ms_blur::Box> boxes;
+        // (the mask only mixes the result over the Bg: the relief is the same under it)
+        Func whole("whole");
+        whole(x, y) = 1.0f;
+        Func b = ms_emboss::bumps_of(h, whole, {threshold, nx, ny, fx, fy}, height, width, height_,
+                                     gpu, boxes);
+        auto [gx, gy] = ms_emboss::slope(b, x, y, width, height_);
+        const ms_emboss::Shiny l =
+            ms_emboss::shiny(gx, gy, gain * frame / 200.0f, dx, dy, 0.25f * frame, exponent);
+        Expr surface = mux(c, {surface_r, surface_g, surface_b, 1.0f});
+        Expr colour = mux(c, {gain_r, gain_g, gain_b, 1.0f});
+        Expr t = (surface * l.diffuse + hilight * l.highlight) * colour;
+        Expr under = bg(x, y, c), back = under * bg_brightness;
+        // (Screen and Overlay leave a background above 1 as it is)
+        Expr screen = select(back >= 1.0f, back, back + t - back * t);
+        Expr overlay = select(back < 0.5f, 2.0f * back * t, back >= 1.0f, back,
+                              1.0f - 2.0f * (1.0f - back) * (1.0f - t));
+        Expr combined = select(combine == 0, t, combine == 1, back * t, combine == 2, back + t,
+                               combine == 3, screen, combine == 4, abs(back - t), overlay);
+        Expr mk = mask_value(x, y);
+        output(x, y, c) = select(c == 3, under, under * (1.0f - mk) + combined * mk);
+
+        ms::interleaved(bg);
+        mask_value.dim(0).set_stride(Expr());
+        ms::interleaved(output);
+        // (the heights once per pixel: the bumps' first box reads each many times)
+        h.compute_root();
+        if (gpu) {
+            Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
+            h.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
+        } else {
+            h.vectorize(x, 8).parallel(y);
+        }
+        ms_blur::schedule(boxes, gpu, 1);
+        ms::schedule_rgba(output, gpu);
+    }
+};
+
 HALIDE_REGISTER_GENERATOR(Emboss, ms_emboss)
+HALIDE_REGISTER_GENERATOR(TextureNoiseEmboss, ms_texture_noise_emboss)
 HALIDE_REGISTER_GENERATOR(EmbossShift, ms_emboss_shift)
 HALIDE_REGISTER_GENERATOR(EmbossWarp, ms_emboss_warp)

@@ -117,3 +117,6 @@ EmbossDistort invert_mask=1 bumps_threshold=0.2 --half --pad 3
 EmbossGlass
 EmbossGlass !Mask warp_red=1 warp_blue=2 steps=8 filter=0 wrap_x=1 hilight_size=1
 EmbossGlass steps=3.7 distort_amount=2 --half --pad 3
+TextureNoiseEmboss
+TextureNoiseEmboss !Mask frequency=5 frequency_rel_x=1 octaves=3 seed=1.7 bumps_scale=4 bumps_threshold=0.4 bumps_smooth=0.004 shift_x=0.1 combine=5 bg_brightness=0.7 surface_color=1,0.6,0.3
+TextureNoiseEmboss combine=0 invert_mask=1 light_dir=0.5,0.5 hilight_size=2 --half --pad 3

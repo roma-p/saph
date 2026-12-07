@@ -72,55 +72,79 @@ enum {
 enum { KIND_EMBOSS, KIND_SHINY, KIND_DISTORT, KIND_GLASS };
 #define MAX_STEPS 64 // Glass's Steps, at most
 
+// The parameters the family's effects share (MsParam initializers at index `id`).
+#define LIGHT_DIR_PARAM(id, x, y)                                                                  \
+    [id] = {.type = MS_PARAM_POINT,                                                                \
+            .name = "light_dir",                                                                   \
+            .label = "Light Dir",                                                                  \
+            .hint = "Where the light comes from: its direction and height (at the centre: "        \
+                    "straight above).",                                                            \
+            .def = (x)},                                                                           \
+    [(id) + 1] = {.type = MS_PARAM_POINT_Y, .name = "light_dir_y", .def = (y)}
+#define BRIGHTNESS_PARAM(id)                                                                       \
+    [id] = {.type = MS_PARAM_DOUBLE,                                                               \
+            .name = "brightness",                                                                  \
+            .label = "Brightness",                                                                 \
+            .hint = "Scales the brightness of the result.",                                        \
+            .def = 1.0,                                                                            \
+            .min = 0.0,                                                                            \
+            .max = MS_UNBOUNDED,                                                                   \
+            .display_max = 5.0}
+#define LIGHT_COLOR_PARAM(id) MS_COLOUR(id, "light_color", "Light Color", "The color of the light.")
+#define BUMPS_SCALE_PARAM(id, def_, dm)                                                            \
+    [id] = {.type = MS_PARAM_DOUBLE,                                                               \
+            .name = "bumps_scale",                                                                 \
+            .label = "Bumps Scale",                                                                \
+            .hint = "The height of the bumps.",                                                    \
+            .def = (def_),                                                                         \
+            .min = 0.0,                                                                            \
+            .max = MS_UNBOUNDED,                                                                   \
+            .display_max = (dm)}
+#define BUMPS_THRESHOLD_PARAM(id)                                                                  \
+    MS_FRACTION(id, "bumps_threshold", "Bumps Threshold", "Lower bumps than this are flattened.",  \
+                0.0)
+#define BUMPS_SMOOTH_PARAM(id, def_, dm)                                                           \
+    MS_WIDTH(id, "bumps_smooth", "Bumps Smooth", "Blurs the bumps: smoother, rounder bumps.",      \
+             (def_), (dm))
+#define HILIGHT_BRIGHTNESS_PARAM(id, def_, hide)                                                   \
+    [id] = {.type = MS_PARAM_DOUBLE,                                                               \
+            .name = "hilight_brightness",                                                          \
+            .label = "Hilight Brightness",                                                         \
+            .hint = "The brightness of the shiny highlights.",                                     \
+            .def = (def_),                                                                         \
+            .min = 0.0,                                                                            \
+            .max = MS_UNBOUNDED,                                                                   \
+            .display_max = 1.0,                                                                    \
+            .hidden = (hide)}
+#define HILIGHT_SIZE_PARAM(id, hide)                                                               \
+    [id] = {.type = MS_PARAM_DOUBLE,                                                               \
+            .name = "hilight_size",                                                                \
+            .label = "Hilight Size",                                                               \
+            .hint = "The size of the highlights (larger: wider, softer).",                         \
+            .def = 0.5,                                                                            \
+            .min = 0.01,                                                                           \
+            .max = MS_UNBOUNDED,                                                                   \
+            .display_min = 0.1,                                                                    \
+            .display_max = 5.0,                                                                    \
+            .hidden = (hide)}
+
 // The family's table for effect `kind` (KIND_*): Bumps Smooth `smooth` and Hilight Brightness
 // `hilight` by default; what it has not hidden.
 #define EMBOSS_PARAMS(kind, smooth, hilight)                                                       \
     {                                                                                              \
-        [LIGHT_DIR] = {.type = MS_PARAM_POINT,                                                     \
-                       .name = "light_dir",                                                        \
-                       .label = "Light Dir",                                                       \
-                       .hint = "Where the light comes from: its direction and height (at the "     \
-                               "centre: straight above).",                                         \
-                       .def = 0.25},                                                               \
-        [LIGHT_DIR_Y] = {.type = MS_PARAM_POINT_Y, .name = "light_dir_y", .def = 0.740733},        \
-        [BRIGHTNESS] = {.type = MS_PARAM_DOUBLE,                                                   \
-                        .name = "brightness",                                                      \
-                        .label = "Brightness",                                                     \
-                        .hint = "Scales the brightness of the result.",                            \
-                        .def = 1.0,                                                                \
-                        .min = 0.0,                                                                \
-                        .max = MS_UNBOUNDED,                                                       \
-                        .display_max = 5.0},                                                       \
-        MS_COLOUR(LIGHT_COLOR, "light_color", "Light Color", "The color of the light."),           \
-        MS_RELATIVE(BUMPS_SCALE, "bumps_scale", "Bumps Scale", "The height of the bumps.", 1.0),   \
-        MS_FRACTION(BUMPS_THRESHOLD, "bumps_threshold", "Bumps Threshold",                         \
-                    "Bumps darker than this are flattened.", 0.0),                                 \
-        MS_WIDTH(BUMPS_SMOOTH, "bumps_smooth", "Bumps Smooth",                                     \
-                 "Blurs the bumps: smoother, rounder bumps.", (smooth), 0.1),                      \
+        LIGHT_DIR_PARAM(LIGHT_DIR, 0.25, 0.740733),                                                \
+        BRIGHTNESS_PARAM(BRIGHTNESS),                                                              \
+        LIGHT_COLOR_PARAM(LIGHT_COLOR),                                                            \
+        BUMPS_SCALE_PARAM(BUMPS_SCALE, 1.0, 5.0),                                                  \
+        BUMPS_THRESHOLD_PARAM(BUMPS_THRESHOLD),                                                    \
+        BUMPS_SMOOTH_PARAM(BUMPS_SMOOTH, (smooth), 0.1),                                           \
         [SUBPIXEL_SMOOTH] = {.type = MS_PARAM_BOOL,                                                \
                              .name = "subpixel_smooth",                                            \
                              .label = "Subpixel Smooth",                                           \
                              .hint = "Bumps Smooth between whole pixels, for smooth animation.",   \
                              .def = 1.0},                                                          \
-        [HILIGHT_BRIGHTNESS] = {.type = MS_PARAM_DOUBLE,                                           \
-                                .name = "hilight_brightness",                                      \
-                                .label = "Hilight Brightness",                                     \
-                                .hint = "The brightness of the shiny highlights.",                 \
-                                .def = (hilight),                                                  \
-                                .min = 0.0,                                                        \
-                                .max = MS_UNBOUNDED,                                               \
-                                .display_max = 1.0,                                                \
-                                .hidden = (kind) == KIND_EMBOSS},                                  \
-        [HILIGHT_SIZE] = {.type = MS_PARAM_DOUBLE,                                                 \
-                          .name = "hilight_size",                                                  \
-                          .label = "Hilight Size",                                                 \
-                          .hint = "The size of the highlights (larger: wider, softer).",           \
-                          .def = 0.5,                                                              \
-                          .min = 0.01,                                                             \
-                          .max = MS_UNBOUNDED,                                                     \
-                          .display_min = 0.1,                                                      \
-                          .display_max = 5.0,                                                      \
-                          .hidden = (kind) == KIND_EMBOSS},                                        \
+        HILIGHT_BRIGHTNESS_PARAM(HILIGHT_BRIGHTNESS, (hilight), (kind) == KIND_EMBOSS),            \
+        HILIGHT_SIZE_PARAM(HILIGHT_SIZE, (kind) == KIND_EMBOSS),                                   \
         [DISTORT_AMOUNT] = {.type = MS_PARAM_DOUBLE,                                               \
                             .name = "distort_amount",                                              \
                             .label = "Distort Amount",                                             \
@@ -351,6 +375,188 @@ static int render_shiny(const MsRender *r) { return render_with(r, KIND_SHINY); 
 static int render_distort(const MsRender *r) { return render_with(r, KIND_DISTORT); }
 static int render_glass(const MsRender *r) { return render_with(r, KIND_GLASS); }
 
+// ---------------------------------------------------------------- MS_TextureNoiseEmboss
+
+// A relief of noise lit as EmbossShiny's in the Surface Color, combined with the Bg:
+// heights 0.5 + 0.5 x fbm of Perlin noise (persistence 1/2), its lattice W / (2 Frequency)
+// pixels apart (W / (2 Frequency x Frequency Rel X) along x), the octaves down to a lattice
+// FINEST pixels apart at least; the bumps those heights x HEIGHT / (Frequency x Frequency Rel
+// X) (its slopes the same at every frequency and size); their slope's gain Bumps Scale alone
+// (Bumps Smooth does not raise it, unlike the other effects').
+#define HEIGHT 18.24
+#define FINEST 3.0
+static const MsClip texture_clips[] = {
+    {"Bg", "Bg", 0.0f, 0, 0},
+    {"Mask", "Mask", 0.0f, 1, 1},
+};
+enum { BG, TEXTURE_MASK };
+static const char *const combines[] = {"Texture Only", "Mult",       "Add",
+                                       "Screen",       "Difference", "Overlay"};
+enum {
+    T_FREQUENCY,
+    T_FREQUENCY_REL_X,
+    T_OCTAVES,
+    T_SEED,
+    T_BUMPS_SCALE,
+    T_BUMPS_THRESHOLD,
+    T_BUMPS_SMOOTH,
+    T_SHIFT_X,
+    T_SHIFT_Y,
+    T_LIGHT_DIR,
+    T_LIGHT_DIR_Y,
+    T_HILIGHT_BRIGHTNESS,
+    T_HILIGHT_SIZE,
+    T_BRIGHTNESS,
+    T_SURFACE_COLOR, // and its green and blue
+    T_LIGHT_COLOR = T_SURFACE_COLOR + 3,
+    T_BG_BRIGHTNESS = T_LIGHT_COLOR + 3,
+    T_COMBINE,
+    T_MASK_USE,
+    T_BLUR_MASK,
+    T_INVERT_MASK,
+    T_SHOW_LIGHT_DIR,
+};
+static const MsParam texture_params[] = {
+    [T_FREQUENCY] = {.type = MS_PARAM_DOUBLE,
+                     .name = "frequency",
+                     .label = "Frequency",
+                     .hint = "How many bumps across the frame (higher: smaller).",
+                     .def = 2.0,
+                     .min = 0.01,
+                     .max = MS_UNBOUNDED,
+                     .display_min = 0.5,
+                     .display_max = 50.0},
+    [T_FREQUENCY_REL_X] = {.type = MS_PARAM_DOUBLE,
+                           .name = "frequency_rel_x",
+                           .label = "Frequency Rel X",
+                           .hint = "Scales the horizontal frequency.",
+                           .def = 1.5,
+                           .min = 0.01,
+                           .max = MS_UNBOUNDED,
+                           .display_min = 0.1,
+                           .display_max = 10.0},
+    [T_OCTAVES] = {.type = MS_PARAM_DOUBLE,
+                   .name = "octaves",
+                   .label = "Octaves",
+                   .hint = "How many layers of finer bumps.",
+                   .def = 5.0,
+                   .min = 1.0,
+                   .max = 10.0,
+                   .display_min = 1.0,
+                   .display_max = 10.0},
+    [T_SEED] = {.type = MS_PARAM_DOUBLE,
+                .name = "seed",
+                .label = "Seed",
+                .hint = "Another pattern of bumps for each value.",
+                .def = 0.23,
+                .display_max = 5.0},
+    BUMPS_SCALE_PARAM(T_BUMPS_SCALE, 2.5, 10.0),
+    BUMPS_THRESHOLD_PARAM(T_BUMPS_THRESHOLD),
+    BUMPS_SMOOTH_PARAM(T_BUMPS_SMOOTH, 0.0, 0.05),
+    [T_SHIFT_X] = {.type = MS_PARAM_WIDTH,
+                   .name = "shift_x",
+                   .label = "Shift X",
+                   .hint = "Moves the bumps horizontally.",
+                   .min = -MS_UNBOUNDED,
+                   .max = MS_UNBOUNDED,
+                   .display_min = -0.5,
+                   .display_max = 0.5},
+    [T_SHIFT_Y] = {.type = MS_PARAM_HEIGHT,
+                   .name = "shift_y",
+                   .label = "Shift Y",
+                   .hint = "Moves the bumps vertically.",
+                   .min = -MS_UNBOUNDED,
+                   .max = MS_UNBOUNDED,
+                   .display_min = -0.5,
+                   .display_max = 0.5},
+    LIGHT_DIR_PARAM(T_LIGHT_DIR, 0.694450, 0.720133),
+    HILIGHT_BRIGHTNESS_PARAM(T_HILIGHT_BRIGHTNESS, 0.5, 0),
+    HILIGHT_SIZE_PARAM(T_HILIGHT_SIZE, 0),
+    BRIGHTNESS_PARAM(T_BRIGHTNESS),
+    MS_COLOUR_OF(T_SURFACE_COLOR, "surface_color", "Surface Color", "The color of the surface.",
+                 0.75),
+    LIGHT_COLOR_PARAM(T_LIGHT_COLOR),
+    MS_FRACTION(T_BG_BRIGHTNESS, "bg_brightness", "Bg Brightness",
+                "Scales the Bg before the texture is combined with it.", 1.0),
+    [T_COMBINE] = {.type = MS_PARAM_CHOICE,
+                   .name = "combine",
+                   .label = "Combine",
+                   .hint = "How the texture is combined with the Bg.",
+                   .def = 3,
+                   .entries = combines,
+                   .entry_count = ARRAY_SIZE(combines)},
+    [T_MASK_USE] = MS_PARAM_MASK_USE,
+    [T_BLUR_MASK] = MS_PARAM_BLUR_MASK(0.00625, 0.5),
+    [T_INVERT_MASK] = MS_PARAM_INVERT_MASK("Use the black areas of the Mask."),
+    MS_SHOW(T_SHOW_LIGHT_DIR, "ShowLightDir", "Show Light Dir"),
+};
+
+typedef struct {
+    MsImage *bg, *output;
+    MsMask *mask;
+    const double *v;
+    double frame, frame_height;
+} TextureJob;
+
+static int run_texture(MsApi api, void *user) {
+    const TextureJob *j = user;
+    const double *v = j->v;
+    const int status = ms_mask_run(j->mask, api);
+    if (status != 0)
+        return status;
+    const double w = j->frame, f = fmax(v[T_FREQUENCY], 0.01),
+                 rel = fmax(v[T_FREQUENCY_REL_X], 0.01);
+    const double smooth = v[T_BUMPS_SMOOTH] > 0 ? v[T_BUMPS_SMOOTH] : 0.0;
+    float frac;
+    const int whole = ms_whole_pixels(smooth, 1, &frac);
+    // (the lattice along x and y: the finer one decides the octaves)
+    const double cell = fmin(w / (2.0 * f * rel), w / (2.0 * f));
+    const double finest = cell >= FINEST ? floor(log2(cell / FINEST)) + 1.0 : 1.0;
+    const double octaves = fmin(fmin(fmax(floor(v[T_OCTAVES] + 0.5), 1.0), 10.0), finest);
+    return MS_KERNEL(MS_K_TEXTURE_NOISE_EMBOSS, api, MS_IMAGE("bg", j->bg),
+                     MS_IMAGE("mask_value", &j->mask->value), MS_FLOAT("freq_x", 2.0 * f * rel / w),
+                     MS_FLOAT("freq_y", 2.0 * f / w), MS_FLOAT("shift_x", v[T_SHIFT_X]),
+                     MS_FLOAT("shift_y", v[T_SHIFT_Y]), MS_FLOAT("seed", v[T_SEED]),
+                     MS_INT("octaves", (int)octaves), MS_FLOAT("height", HEIGHT / (f * rel)),
+                     MS_FLOAT("threshold", v[T_BUMPS_THRESHOLD]), MS_INT("nx", whole),
+                     MS_INT("ny", whole), MS_FLOAT("fx", frac), MS_FLOAT("fy", frac),
+                     MS_FLOAT("gain", v[T_BUMPS_SCALE]), MS_FLOAT("dx", v[T_LIGHT_DIR] - 0.5 * w),
+                     MS_FLOAT("dy", v[T_LIGHT_DIR_Y] - 0.5 * j->frame_height), MS_FLOAT("frame", w),
+                     MS_FLOAT("surface_r", v[T_SURFACE_COLOR]),
+                     MS_FLOAT("surface_g", v[T_SURFACE_COLOR + 1]),
+                     MS_FLOAT("surface_b", v[T_SURFACE_COLOR + 2]),
+                     MS_FLOAT("gain_r", v[T_BRIGHTNESS] * v[T_LIGHT_COLOR]),
+                     MS_FLOAT("gain_g", v[T_BRIGHTNESS] * v[T_LIGHT_COLOR + 1]),
+                     MS_FLOAT("gain_b", v[T_BRIGHTNESS] * v[T_LIGHT_COLOR + 2]),
+                     MS_FLOAT("hilight", v[T_HILIGHT_BRIGHTNESS]),
+                     MS_FLOAT("exponent", 8.0 / fmax(v[T_HILIGHT_SIZE], 0.01)),
+                     MS_FLOAT("bg_brightness", v[T_BG_BRIGHTNESS]),
+                     MS_INT("combine", (int)v[T_COMBINE]), MS_IMAGE("output", j->output));
+}
+
+static int render_texture(const MsRender *r) {
+    const double *v = r->values;
+    MsImage bg, output;
+    ms_input_image(&bg, r, BG);
+    ms_output_image(&output, r);
+    const size_t floats[] = {ms_mask_floats(r, TEXTURE_MASK)};
+    float *block = malloc(ms_parts_size(floats, ARRAY_SIZE(floats))), *part[ARRAY_SIZE(floats)];
+    if (!block)
+        return ms_out_of_memory(r);
+    ms_parts(block, floats, ARRAY_SIZE(floats), part);
+    MsMask mask;
+    ms_mask_init(&mask, r, TEXTURE_MASK, BG, &bg, part[0], v[T_MASK_USE], v[T_INVERT_MASK],
+                 v[T_BLUR_MASK]);
+    TextureJob j = {
+        &bg, &output, &mask, v, r->frame_width > 1 ? r->frame_width : 1.0, r->frame_height};
+    MsImage *const inputs[] = {&bg, mask.input};
+    MsImage *const between[] = {ms_mask_between(&mask)};
+    const int ok = ms_run(run_texture, &j, inputs, ARRAY_SIZE(inputs), between, ARRAY_SIZE(between),
+                          &output, r->info, r->err, r->err_size);
+    free(block);
+    return ok;
+}
+
 // The viewer: the light, a sun at Light Dir.
 static const MsOverlay overlay[] = {
     {.kind = MS_OVERLAY_SUN,
@@ -398,5 +604,15 @@ const MsEffect ms_embossglass_effect = {
     MS_CLIPS(clips),
     MS_PARAMS(glass_params),
     .render = render_glass,
+    MS_OVERLAYS(overlay),
+};
+
+const MsEffect ms_texturenoiseemboss_effect = {
+    .id = MS_ID("TextureNoiseEmboss"),
+    .label = "MS_TextureNoiseEmboss",
+    .description = "Texture noise emboss: a relief of noise, lit, with highlights, over the Bg.",
+    MS_CLIPS(texture_clips),
+    MS_PARAMS(texture_params),
+    .render = render_texture,
     MS_OVERLAYS(overlay),
 };
