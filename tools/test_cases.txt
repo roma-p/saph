@@ -111,3 +111,9 @@ Emboss bumps_smooth=0.004 subpixel_smooth=0 mask_use=1 invert_mask=1 blur_mask=0
 EmbossShiny
 EmbossShiny !Mask light_dir=0.5,0.5 hilight_brightness=1 hilight_size=0.2 bumps_scale=3 bumps_smooth=0
 EmbossShiny invert_mask=1 light_dir=0.1,0.9 hilight_size=3 --half --pad 3
+EmbossDistort
+EmbossDistort !Mask distort_amount=-1.5 wrap_x=0 wrap_y=1 filter=0 crop_left=0.1 crop_top=0.05 bumps_smooth=0.02 light_dir=0.7,0.3
+EmbossDistort invert_mask=1 bumps_threshold=0.2 --half --pad 3
+EmbossGlass
+EmbossGlass !Mask warp_red=1 warp_blue=2 steps=8 filter=0 wrap_x=1 hilight_size=1
+EmbossGlass steps=3.7 distort_amount=2 --half --pad 3

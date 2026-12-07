@@ -6,6 +6,14 @@
 //   - MS_EmbossShiny: the surface's normal n = normalize(-k slope, 1) (k = gain x W / 200),
 //     the light l = normalize(d, W / 4); result = (Source x max(n.l, 0) + Hilight Brightness x
 //     max(2 (n.l) n_z - l_z, 0)^(8 / Hilight Size)) x Brightness x Light Color
+//   - MS_EmbossDistort: EmbossShiny's light on the Source warped by the bumps (as MS_Distort
+//     by its Lens: warp.h, Wrap X / Y, Filter, the Crops), read at p + Distort Amount x gain x
+//     W^2 / 400 x slope (2 pixels apart), rounded to 1/256 pixel; the Filter's level of
+//     detail: of 1 + the footprint (MS_Distort's: of the footprint)
+//   - MS_EmbossGlass: the same, the warp in Steps colours from red to blue: step i (p = i /
+//     (Steps - 1)) at -Warp Red x (1 - p) + Warp Blue x p times the shift (rounded to 1/256
+//     pixel), in the unit colour (sqrt((1 - 2p) / (1 - p)), sqrt(p / (1 - p)), 0) up to p =
+//     1/2, its mirror (green to blue) after; each channel's weights summing to 1
 // gain = Bumps Scale x (1 + 80 x Bumps Smooth / W). The mask scales the bumps and mixes the
 // result over the Source; alpha unchanged.
 //
@@ -21,6 +29,7 @@
 #include "effects/input.h"
 #include "effects/mask_input.h"
 #include "effects/pixels.h"
+#include "effects/warp.h"
 #include "engine/engine.h"
 
 // Inputs: clip, label in the host, value where there is no image, optional, mask.
@@ -42,15 +51,30 @@ enum {
     SUBPIXEL_SMOOTH,
     HILIGHT_BRIGHTNESS,
     HILIGHT_SIZE,
+    DISTORT_AMOUNT,
+    FILTER,
+    WRAP_X,
+    WRAP_Y,
+    WARP_RED,
+    WARP_BLUE,
+    STEPS,
     BLUR_MASK,
     INVERT_MASK,
     MASK_USE,
+    CROP_LEFT,
+    CROP_RIGHT,
+    CROP_TOP,
+    CROP_BOTTOM,
     SHOW_LIGHT_DIR,
 };
 
-// The family's table: Bumps Smooth `smooth` and Hilight Brightness `hilight` by default; the
-// highlight's parameters hidden without one (`shiny` 0).
-#define EMBOSS_PARAMS(smooth, hilight, shiny)                                                      \
+// The effects of the family: what each has.
+enum { KIND_EMBOSS, KIND_SHINY, KIND_DISTORT, KIND_GLASS };
+#define MAX_STEPS 64 // Glass's Steps, at most
+
+// The family's table for effect `kind` (KIND_*): Bumps Smooth `smooth` and Hilight Brightness
+// `hilight` by default; what it has not hidden.
+#define EMBOSS_PARAMS(kind, smooth, hilight)                                                       \
     {                                                                                              \
         [LIGHT_DIR] = {.type = MS_PARAM_POINT,                                                     \
                        .name = "light_dir",                                                        \
@@ -86,7 +110,7 @@ enum {
                                 .min = 0.0,                                                        \
                                 .max = MS_UNBOUNDED,                                               \
                                 .display_max = 1.0,                                                \
-                                .hidden = !(shiny)},                                               \
+                                .hidden = (kind) == KIND_EMBOSS},                                  \
         [HILIGHT_SIZE] = {.type = MS_PARAM_DOUBLE,                                                 \
                           .name = "hilight_size",                                                  \
                           .label = "Hilight Size",                                                 \
@@ -96,33 +120,118 @@ enum {
                           .max = MS_UNBOUNDED,                                                     \
                           .display_min = 0.1,                                                      \
                           .display_max = 5.0,                                                      \
-                          .hidden = !(shiny)},                                                     \
+                          .hidden = (kind) == KIND_EMBOSS},                                        \
+        [DISTORT_AMOUNT] = {.type = MS_PARAM_DOUBLE,                                               \
+                            .name = "distort_amount",                                              \
+                            .label = "Distort Amount",                                             \
+                            .hint =                                                                \
+                                "How far the bumps move the Source (negative: the other way).",    \
+                            .def = 1.0,                                                            \
+                            .display_min = -2.0,                                                   \
+                            .display_max = 2.0,                                                    \
+                            .hidden = (kind) < KIND_DISTORT},                                      \
+        [FILTER] = MS_PARAM_WARP_FILTER((kind) < KIND_DISTORT),                                    \
+        [WRAP_X] = MS_PARAM_WRAP_X((kind) < KIND_DISTORT),                                         \
+        [WRAP_Y] = MS_PARAM_WRAP_Y((kind) < KIND_DISTORT),                                         \
+        [WARP_RED] = {.type = MS_PARAM_DOUBLE,                                                     \
+                      .name = "warp_red",                                                          \
+                      .label = "Warp Red",                                                         \
+                      .hint = "How far red moves the other way: the colours' spread.",             \
+                      .def = 0.5,                                                                  \
+                      .display_min = -5.0,                                                         \
+                      .display_max = 5.0,                                                          \
+                      .hidden = (kind) != KIND_GLASS},                                             \
+        [WARP_BLUE] = {.type = MS_PARAM_DOUBLE,                                                    \
+                       .name = "warp_blue",                                                        \
+                       .label = "Warp Blue",                                                       \
+                       .hint = "How far blue moves.",                                              \
+                       .def = 1.0,                                                                 \
+                       .display_min = -5.0,                                                        \
+                       .display_max = 5.0,                                                         \
+                       .hidden = (kind) != KIND_GLASS},                                            \
+        [STEPS] = {.type = MS_PARAM_DOUBLE,                                                        \
+                   .name = "steps",                                                                \
+                   .label = "Steps",                                                               \
+                   .hint = "How many colours from red to blue (more: smoother, slower).",          \
+                   .def = 5.0,                                                                     \
+                   .min = 3.0,                                                                     \
+                   .max = MAX_STEPS,                                                               \
+                   .display_min = 3.0,                                                             \
+                   .display_max = 20.0,                                                            \
+                   .hidden = (kind) != KIND_GLASS},                                                \
         [BLUR_MASK] = MS_PARAM_BLUR_MASK(0.0, 0.5),                                                \
         [INVERT_MASK] = MS_PARAM_INVERT_MASK("Use the black areas of the Mask."),                  \
         [MASK_USE] = MS_PARAM_MASK_USE,                                                            \
+        [CROP_LEFT] = MS_PARAM_CROP_LEFT((kind) < KIND_DISTORT),                                   \
+        [CROP_RIGHT] = MS_PARAM_CROP_RIGHT((kind) < KIND_DISTORT),                                 \
+        [CROP_TOP] = MS_PARAM_CROP_TOP((kind) < KIND_DISTORT),                                     \
+        [CROP_BOTTOM] = MS_PARAM_CROP_BOTTOM((kind) < KIND_DISTORT),                               \
         MS_SHOW(SHOW_LIGHT_DIR, "ShowLightDir", "Show Light Dir"),                                 \
     }
 
-static const MsParam emboss_params[] = EMBOSS_PARAMS(0.0, 0.8, 0);
-static const MsParam shiny_params[] = EMBOSS_PARAMS(0.00125, 0.8, 1);
+static const MsParam emboss_params[] = EMBOSS_PARAMS(KIND_EMBOSS, 0.0, 0.8);
+static const MsParam shiny_params[] = EMBOSS_PARAMS(KIND_SHINY, 0.00125, 0.8);
+static const MsParam distort_params[] = EMBOSS_PARAMS(KIND_DISTORT, 0.0125, 0.5);
+static const MsParam glass_params[] = EMBOSS_PARAMS(KIND_GLASS, 0.0125, 0.5);
 
 // One render: images and settings of the kernels (src/halide/emboss_generator.cpp,
-// mask_generator.cpp).
+// mask_generator.cpp; the warps': distort_generator.cpp's levels).
 typedef struct {
-    MsKernel kernel;
+    int kind; // KIND_*
     MsImage *source, *bumps, *output;
     MsMask *mask;
     float threshold;
     int nx, ny;
     float fx, fy, gain, dx, dy, frame, colour[3], hilight, exponent;
+    // The warps (KIND_DISTORT, KIND_GLASS): the shift, the largest footprints, the Filter's
+    // levels, the warped Source; the steps (f and RGB weights each, ms_emboss_warp)
+    MsImage *shift, *largest, *levels, *warped, *steps;
+    int step_count, filter, wrap_x, wrap_y;
+    float amount, largest_f, crop_l, crop_r, crop_b, crop_t;
 } Job;
+
+// The Source warped by the bumps (the warps): their shift, the Filter's levels, the steps.
+static int run_warp(MsApi api, const Job *j) {
+    int status =
+        MS_KERNEL(MS_K_EMBOSS_SHIFT, api, MS_IMAGE("bumps", j->bumps),
+                  MS_IMAGE("mask_value", &j->mask->value), MS_FLOAT("threshold", j->threshold),
+                  MS_INT("nx", j->nx), MS_INT("ny", j->ny), MS_FLOAT("fx", j->fx),
+                  MS_FLOAT("fy", j->fy), MS_FLOAT("amount", j->amount), MS_IMAGE("shift", j->shift),
+                  MS_IMAGE("largest", j->largest));
+    MsImage *levels = j->source;
+    int levels_x = 1, levels_y = 1;
+    if (status == 0 && j->filter) {
+        // (the largest footprints x the largest step: its levels of detail, distort.h)
+        status = halide_copy_to_host(NULL, &j->largest->b);
+        const float *largest = (const float *)j->largest->b.host;
+        if (status == 0)
+            status = ms_warp_make_levels(
+                api, j->source, j->levels, log2(1.0 + j->largest_f * largest[0]),
+                log2(1.0 + j->largest_f * largest[1]), (int)j->source->b.dim[0].extent,
+                (int)j->source->b.dim[1].extent, &levels_x, &levels_y);
+        levels = j->levels;
+    }
+    if (status != 0)
+        return status;
+    return MS_KERNEL(
+        MS_K_EMBOSS_WARP, api, MS_IMAGE("source", j->source), MS_IMAGE("shift", j->shift),
+        MS_IMAGE("levels", levels), MS_IMAGE("steps", j->steps), MS_INT("count", j->step_count),
+        MS_INT("filter", j->filter), MS_INT("levels_x", levels_x), MS_INT("levels_y", levels_y),
+        MS_INT("wrap_x", j->wrap_x), MS_INT("wrap_y", j->wrap_y), MS_FLOAT("crop_l", j->crop_l),
+        MS_FLOAT("crop_r", j->crop_r), MS_FLOAT("crop_b", j->crop_b), MS_FLOAT("crop_t", j->crop_t),
+        MS_IMAGE("output", j->warped));
+}
 
 static int run(MsApi api, void *user) {
     const Job *j = user;
-    const int status = ms_mask_run(j->mask, api);
+    int status = ms_mask_run(j->mask, api);
+    if (status == 0 && j->kind >= KIND_DISTORT)
+        status = run_warp(api, j);
     if (status != 0)
         return status;
-    return MS_KERNEL(j->kernel, api, MS_IMAGE("source", j->source), MS_IMAGE("bumps", j->bumps),
+    return MS_KERNEL(j->kind == KIND_EMBOSS ? MS_K_EMBOSS : MS_K_EMBOSS_SHINY, api,
+                     MS_IMAGE("source", j->kind >= KIND_DISTORT ? j->warped : j->source),
+                     MS_IMAGE("base", j->source), MS_IMAGE("bumps", j->bumps),
                      MS_IMAGE("mask_value", &j->mask->value), MS_FLOAT("threshold", j->threshold),
                      MS_INT("nx", j->nx), MS_INT("ny", j->ny), MS_FLOAT("fx", j->fx),
                      MS_FLOAT("fy", j->fy), MS_FLOAT("gain", j->gain), MS_FLOAT("dx", j->dx),
@@ -132,49 +241,115 @@ static int run(MsApi api, void *user) {
                      MS_FLOAT("exponent", j->exponent), MS_IMAGE("output", j->output));
 }
 
-static int render_with(const MsRender *r, MsKernel kernel) {
+// The warp's steps (4 floats each: f, then the red, green and blue weights): Distort, one,
+// the shift itself; Glass, `count` from red to blue (see the top). Returns the largest |f|.
+static float make_steps(int kind, const double *v, int count, float *steps) {
+    if (kind == KIND_DISTORT) {
+        steps[0] = steps[1] = steps[2] = steps[3] = 1.0f;
+        return 1.0f;
+    }
+    double sum[3] = {0.0, 0.0, 0.0}, colour[MAX_STEPS][3], largest = 0.0;
+    for (int i = 0; i < count; ++i) {
+        const double p = (double)i / (count - 1);
+        // (unit colours: red to green up to p = 1/2, green to blue after)
+        const double lo = p <= 0.5 ? sqrt(fmax(1.0 - 2.0 * p, 0.0) / (1.0 - p)) : 0.0;
+        const double mid = p <= 0.5 ? sqrt(p / (1.0 - p)) : sqrt((1.0 - p) / p);
+        const double hi = p <= 0.5 ? 0.0 : sqrt(fmax(2.0 * p - 1.0, 0.0) / p);
+        colour[i][0] = lo, colour[i][1] = mid, colour[i][2] = hi;
+        const double f = -v[WARP_RED] * (1.0 - p) + v[WARP_BLUE] * p;
+        steps[4 * i] = (float)f;
+        largest = fmax(largest, fabs(f));
+        for (int c = 0; c < 3; ++c)
+            sum[c] += colour[i][c];
+    }
+    for (int i = 0; i < count; ++i)
+        for (int c = 0; c < 3; ++c)
+            steps[4 * i + 1 + c] = (float)(colour[i][c] / sum[c]);
+    return (float)largest;
+}
+
+static int render_with(const MsRender *r, int kind) {
     const double *v = r->values;
-    MsImage source, bumps, output;
+    const int width = r->width, height = r->height;
+    const int warps = kind >= KIND_DISTORT;
+    const int count =
+        kind == KIND_GLASS ? (int)fmin(fmax(floor(v[STEPS]), 3.0), (double)MAX_STEPS) : 1;
+    const int filter = warps && v[FILTER] != 0;
+    MsImage source, bumps, output, shift, largest, levels, warped, steps;
     ms_input_image(&source, r, SOURCE);
     ms_output_image(&output, r);
-    const size_t floats[] = {ms_mask_floats(r, MASK)};
+    // Between the kernels: the mask value; the warps' shift (4 values per pixel), warped
+    // Source, steps, the Filter's levels (at most 4 times the image, sized by run_warp).
+    const size_t pixels = (size_t)width * height * 4;
+    const size_t floats[] = {ms_mask_floats(r, MASK), warps ? pixels : 0, warps ? pixels : 0,
+                             (size_t)count * 4, filter ? ms_warp_levels_floats(width, height) : 0};
     float *block = malloc(ms_parts_size(floats, ARRAY_SIZE(floats))), *part[ARRAY_SIZE(floats)];
     if (!block)
         return ms_out_of_memory(r);
     ms_parts(block, floats, ARRAY_SIZE(floats), part);
+    float largest_footprints[2] = {0.0f, 0.0f};
     MsMask mask;
     ms_mask_init(&mask, r, MASK, SOURCE, &source, part[0], v[MASK_USE], v[INVERT_MASK],
                  v[BLUR_MASK]);
     const double smooth = v[BUMPS_SMOOTH] > 0 ? v[BUMPS_SMOOTH] : 0.0;
     const double frame = r->frame_width > 1 ? r->frame_width : 1.0;
-    Job j = {.kernel = kernel,
+    const double gain = v[BUMPS_SCALE] * (1.0 + 80.0 * smooth / frame);
+    Job j = {.kind = kind,
              .source = &source,
              .bumps = ms_input_or(&bumps, r, BUMPS, r->connected[BUMPS], &source, SOURCE),
              .output = &output,
              .mask = &mask,
              .threshold = (float)v[BUMPS_THRESHOLD],
-             .gain = (float)(v[BUMPS_SCALE] * (1.0 + 80.0 * smooth / frame)),
+             .gain = (float)gain,
              .dx = (float)(v[LIGHT_DIR] - 0.5 * r->frame_width),
              .dy = (float)(v[LIGHT_DIR_Y] - 0.5 * r->frame_height),
              .frame = (float)frame,
              .hilight = (float)v[HILIGHT_BRIGHTNESS],
-             .exponent = (float)(8.0 / fmax(v[HILIGHT_SIZE], 0.01))};
+             .exponent = (float)(8.0 / fmax(v[HILIGHT_SIZE], 0.01)),
+             .shift = &shift,
+             .largest = &largest,
+             .levels = &levels,
+             .warped = &warped,
+             .steps = &steps,
+             .step_count = count,
+             .filter = filter,
+             .wrap_x = (int)v[WRAP_X],
+             .wrap_y = (int)v[WRAP_Y],
+             // (pixels of shift per unit of slope, 2 pixels apart)
+             .amount = (float)(v[DISTORT_AMOUNT] * gain * frame * frame / 400.0),
+             .crop_l = (float)v[CROP_LEFT],
+             .crop_r = (float)v[CROP_RIGHT],
+             .crop_b = (float)v[CROP_BOTTOM],
+             .crop_t = (float)v[CROP_TOP]};
     j.nx = j.ny = ms_whole_pixels(smooth, v[SUBPIXEL_SMOOTH] != 0, &j.fx);
     j.fy = j.fx;
     for (int c = 0; c < 3; ++c)
         j.colour[c] = (float)(v[BRIGHTNESS] * v[LIGHT_COLOR + c]);
+    if (warps) {
+        ms_image(&shift, part[1], (ptrdiff_t)width * 4, width, height, 4);
+        ms_image(&warped, part[2], (ptrdiff_t)width * 4, width, height, 4);
+        ms_image(&steps, part[3], 4, 4, count, 1);
+        ms_image(&levels, part[4], 4, 1, 1, 4); // sized by run_warp
+        ms_image(&largest, largest_footprints, 2, 2, 1, 1);
+        largest.b.dimensions = 1;
+        j.largest_f = make_steps(kind, v, count, part[3]);
+    }
     // Inputs uploaded to the GPU: the Source, the Bumps (or the Source again: uploaded once),
-    // and the Mask or the one mask value.
-    MsImage *const inputs[] = {&source, j.bumps, mask.input};
-    MsImage *const between[] = {ms_mask_between(&mask)}; // made on the GPU from the Mask
+    // the Mask or the one mask value, the steps.
+    MsImage *const inputs[] = {&source, j.bumps, mask.input, warps ? &steps : NULL};
+    MsImage *const between[] = {ms_mask_between(&mask), warps ? &shift : NULL,
+                                warps ? &largest : NULL, warps ? &warped : NULL,
+                                filter ? &levels : NULL};
     const int ok = ms_run(run, &j, inputs, ARRAY_SIZE(inputs), between, ARRAY_SIZE(between),
                           &output, r->info, r->err, r->err_size);
     free(block);
     return ok;
 }
 
-static int render_emboss(const MsRender *r) { return render_with(r, MS_K_EMBOSS); }
-static int render_shiny(const MsRender *r) { return render_with(r, MS_K_EMBOSS_SHINY); }
+static int render_emboss(const MsRender *r) { return render_with(r, KIND_EMBOSS); }
+static int render_shiny(const MsRender *r) { return render_with(r, KIND_SHINY); }
+static int render_distort(const MsRender *r) { return render_with(r, KIND_DISTORT); }
+static int render_glass(const MsRender *r) { return render_with(r, KIND_GLASS); }
 
 // The viewer: the light, a sun at Light Dir.
 static const MsOverlay overlay[] = {
@@ -202,5 +377,26 @@ const MsEffect ms_embossshiny_effect = {
     MS_CLIPS(clips),
     MS_PARAMS(shiny_params),
     .render = render_shiny,
+    MS_OVERLAYS(overlay),
+};
+
+const MsEffect ms_embossdistort_effect = {
+    .id = MS_ID("EmbossDistort"),
+    .label = "MS_EmbossDistort",
+    .description = "Distorting emboss: the Source moved by its relief, lit, with highlights.",
+    MS_CLIPS(clips),
+    MS_PARAMS(distort_params),
+    .render = render_distort,
+    MS_OVERLAYS(overlay),
+};
+
+const MsEffect ms_embossglass_effect = {
+    .id = MS_ID("EmbossGlass"),
+    .label = "MS_EmbossGlass",
+    .description = "Glass emboss: the Source seen through a relief of glass, its colours "
+                   "spread from red to blue, lit, with highlights.",
+    MS_CLIPS(clips),
+    MS_PARAMS(glass_params),
+    .render = render_glass,
     MS_OVERLAYS(overlay),
 };

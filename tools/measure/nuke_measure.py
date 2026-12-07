@@ -69,8 +69,8 @@ EFFECTS = {
     "KaleidoRadial": ("Stylize.S_KaleidoRadial_v1", None),
     "SoftFocus": ("BlurSharpen.S_SoftFocus_v1", "SoftFocus_v1"),
     "Emboss": ("Stylize.S_Emboss_v1", "Emboss_v1"),
-    "EmbossDistort": ("Stylize.S_EmbossDistort_v1", None),
-    "EmbossGlass": ("Stylize.S_EmbossGlass_v1", None),
+    "EmbossDistort": ("Stylize.S_EmbossDistort_v1", "EmbossDistort_v1"),
+    "EmbossGlass": ("Stylize.S_EmbossGlass_v1", "EmbossGlass_v1"),
     "EmbossShiny": ("Stylize.S_EmbossShiny_v1", "EmbossShiny_v1"),
     "TextureNoiseEmboss": ("Render.S_TextureNoiseEmboss_v1", None),
 }

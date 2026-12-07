@@ -64,4 +64,6 @@ TVDamage_Orthicon    TVDamage !Mask orthicon=1
 SoftFocus            SoftFocus !Mask
 Emboss               Emboss !Mask
 EmbossShiny          EmbossShiny !Mask
+EmbossDistort        EmbossDistort !Mask
+EmbossGlass          EmbossGlass !Mask
 CASES

@@ -152,3 +152,7 @@ Emboss | MS_Emboss |
 Emboss smooth | MS_Emboss | bumps_smooth=0.05
 EmbossShiny | MS_EmbossShiny |
 EmbossShiny bumps mask | MS_EmbossShiny | same
+EmbossDistort | MS_EmbossDistort |
+EmbossDistort nofilter | MS_EmbossDistort | filter=0
+EmbossGlass | MS_EmbossGlass |
+EmbossGlass 20 steps | MS_EmbossGlass | steps=20

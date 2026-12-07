@@ -207,6 +207,9 @@ ms_kernel(flicker GENERATOR ms_flicker CPU GPU)
 # MS_Emboss and MS_EmbossShiny: their light (emboss.h).
 ms_kernel(emboss GENERATOR ms_emboss CPU GPU)
 ms_kernel(emboss_shiny GENERATOR ms_emboss PARAMS light=shiny CPU GPU)
+# (MS_EmbossDistort / Glass: their warp, then emboss_shiny)
+ms_kernel(emboss_shift GENERATOR ms_emboss_shift CPU GPU)
+ms_kernel(emboss_warp GENERATOR ms_emboss_warp CPU GPU)
 # MS_SoftFocus.
 ms_kernel(softfocus GENERATOR ms_softfocus CPU GPU)
 # MS_TVDamage: the reception, the orthicon's bright parts, the screen, the picture's end.
