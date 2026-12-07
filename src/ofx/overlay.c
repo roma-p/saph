@@ -35,6 +35,9 @@
 #define SUN_OUT 22.0   // to 22 (the diagonal ones from 11 to 25)
 #define SUN_DIAGONAL_IN 11.0
 #define SUN_DIAGONAL_OUT 25.0
+#define ANGLE_IN 46.0   // an angle's arrow: from 46 pixels from the centre
+#define ANGLE_OUT 150.0 // to 150, an arc of 2 x ANGLE_ARC degrees across its end
+#define ANGLE_ARC 6.0
 #define BRACKET 7.0 // a rectangle's corner: two arms this long, then a gap
 #define SIDE_GAP 20.0
 #define DOT 1.5
@@ -284,6 +287,11 @@ static void ray_pixels(const Pen *p, const double c[2], double ux, double uy, do
     line(p, c[0] + in * ux * sx, c[1] + in * uy * sy, c[0] + out * ux * sx, c[1] + out * uy * sy);
 }
 
+// An ANGLE shape's direction (radians, anticlockwise from x).
+static double angle_of(const Ctx *c, const MsOverlay *o) {
+    return (get(c, o->size, 0.0) + o->factor) * PI / 180.0;
+}
+
 static void draw_shape(const Pen *p, const MsOverlay *o, const Shape *s, int lit) {
     const Ctx *c = p->c;
     set_colour(p, lit ? LIT : o->colour);
@@ -321,6 +329,29 @@ static void draw_shape(const Pen *p, const MsOverlay *o, const Shape *s, int lit
                 ray_pixels(p, s->c, cos(a), sin(a), SUN_DIAGONAL_IN, SUN_DIAGONAL_OUT);
         }
         break;
+    case MS_OVERLAY_ANGLE: {
+        const double a = angle_of(c, o);
+        ray_pixels(p, s->c, cos(a), sin(a), ANGLE_IN, ANGLE_OUT);
+        // the arc across the end, a head at each of its ends (turning either way)
+        enum { N = 9 };
+        OfxPointD pts[N];
+        const double half = ANGLE_ARC * PI / 180.0;
+        for (int i = 0; i < N; ++i) {
+            const double t = a - half + 2.0 * half * i / (N - 1);
+            pts[i].x = s->c[0] + ANGLE_OUT * cos(t) * c->pixel[0];
+            pts[i].y = s->c[1] + ANGLE_OUT * sin(t) * c->pixel[1];
+        }
+        draw_points(p, GL_LINE_STRIP, pts, N);
+        for (int end = -1; end <= 1; end += 2) {
+            const double t = a + end * half, tx = -sin(t) * end, ty = cos(t) * end; // along
+            const double ex = s->c[0] + ANGLE_OUT * cos(t) * c->pixel[0];
+            const double ey = s->c[1] + ANGLE_OUT * sin(t) * c->pixel[1];
+            for (int side = -1; side <= 1; side += 2)
+                line(p, ex, ey, ex + (-HEAD_LENGTH * tx + side * HEAD_WIDTH * cos(t)) * c->pixel[0],
+                     ey + (-HEAD_LENGTH * ty + side * HEAD_WIDTH * sin(t)) * c->pixel[1]);
+        }
+        break;
+    }
     case MS_OVERLAY_RECT: {
         double corner[4][2];
         rect_corners(s, corner);
@@ -393,6 +424,12 @@ static double distance(const Ctx *c, const MsOverlay *o, const Shape *s, const d
     }
     case MS_OVERLAY_SUN:
         return from_centre <= SUN_DIAGONAL_OUT ? 0.0 : from_centre - SUN_DIAGONAL_OUT;
+    case MS_OVERLAY_ANGLE: {
+        const double a = angle_of(c, o);
+        const double from[2] = {ANGLE_IN * cos(a), ANGLE_IN * sin(a)};
+        const double to[2] = {ANGLE_OUT * cos(a), ANGLE_OUT * sin(a)};
+        return segment_distance(p, from, to);
+    }
     case MS_OVERLAY_RECT: {
         double corner[4][2], q[4][2];
         rect_corners(s, corner);
@@ -543,6 +580,14 @@ static void drag_to(const Ctx *c, const MsOverlay *o, const double at[2]) {
     }
     case MS_OVERLAY_DOT:
         break;
+    case MS_OVERLAY_ANGLE: { // turned as much as the pen round the centre
+        const double a0 = atan2(state.pen[1] - s->c[1], state.pen[0] - s->c[0]);
+        const double a1 = atan2(at[1] - s->c[1], at[0] - s->c[0]);
+        double turn = (a1 - a0) * 180.0 / PI;
+        turn -= 360.0 * floor((turn + 180.0) / 360.0); // (the shorter way)
+        set(c, o->size, state.value + turn);
+        break;
+    }
     case MS_OVERLAY_CROSSHAIR:
     case MS_OVERLAY_SUN: {
         const double a[2] = {s->a[0] + dx, s->a[1] + dy}, b[2] = {s->b[0] + dx, s->b[1] + dy};
@@ -583,6 +628,8 @@ static double edited_value(const Ctx *c, const MsOverlay *o) {
         return get(c, o->rel_x, 1.0);
     case MS_OVERLAY_ARROW_Y:
         return get(c, o->rel_y, 1.0);
+    case MS_OVERLAY_ANGLE:
+        return get(c, o->size, 0.0);
     default:
         return 0.0;
     }

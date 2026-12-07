@@ -201,6 +201,9 @@ typedef enum {
     // `point2` with it).
     MS_OVERLAY_CROSSHAIR,
     MS_OVERLAY_SUN, // eight short rays round the centre (fixed size): drags it as CROSSHAIR
+    // An arrow from the centre (fixed size on the screen) towards the angle `size` (degrees,
+    // an ANGLE parameter) plus `factor` degrees, an arc across its end: drags the angle.
+    MS_OVERLAY_ANGLE,
     // The rectangle with corners `point` and `point2`: its corners and its sides drag the
     // coordinates of the points they are made of.
     MS_OVERLAY_RECT,

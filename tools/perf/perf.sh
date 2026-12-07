@@ -70,4 +70,7 @@ TextureNoiseEmboss   TextureNoiseEmboss !Mask
 KaleidoPolar         KaleidoPolar !Mask
 KaleidoRadial        KaleidoRadial !Mask
 Kaleido              Kaleido !Mask
+WarpPolar            WarpPolar !Mask
+WarpFishEye          WarpFishEye !Mask
+WarpPuff             WarpPuff !Mask
 CASES

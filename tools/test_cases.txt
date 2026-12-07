@@ -130,3 +130,12 @@ Kaleido
 Kaleido !Mask Pattern=1 z_dist=3 rotate=20 inside_shift_x=0.05 inside_z_dist=1.5 inside_rotate=15 filter=0 wrap_x=1 wrap_y=0
 Kaleido !Mask Pattern=2 center=0.4,0.6 kaleido_amount=0.7 crop_left=0.1
 Kaleido Pattern=3 invert_mask=1 --half --pad 3
+WarpPolar
+WarpPolar !Mask angle=30 angle_repeats=2.5 stretch_x=1.5 inner_radius=0.05 outer_radius=0.3 wrap_x=2 wrap_y=0 filter=0
+WarpPolar center=0.3,0.6 invert_mask=1 --half --pad 3
+WarpFishEye
+WarpFishEye !Mask amount=-0.7 z_dist=1.5 rotate=20 shift_orig_x=0.05 wrap_x=1 filter=0
+WarpFishEye amount=3 center=0.6,0.4 --half --pad 3
+WarpPuff
+WarpPuff !Mask direction=1 amount=1.5 smoothness=0.02 rotate_warp_dir=45 wrap_y=0
+WarpPuff smoothness=0 filter=0 --half --pad 3

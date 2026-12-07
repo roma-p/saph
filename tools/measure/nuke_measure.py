@@ -73,6 +73,13 @@ EFFECTS = {
     "EmbossGlass": ("Stylize.S_EmbossGlass_v1", "EmbossGlass_v1"),
     "EmbossShiny": ("Stylize.S_EmbossShiny_v1", "EmbossShiny_v1"),
     "TextureNoiseEmboss": ("Render.S_TextureNoiseEmboss_v1", "TextureNoiseEmboss_v1"),
+    "WarpPolar": ("Distort.S_WarpPolar_v1", "WarpPolar_v1"),
+    "WarpFishEye": ("Distort.S_WarpFishEye_v1", "WarpFishEye_v1"),
+    "WarpPuff": ("Distort.S_WarpPuff_v1", "WarpPuff_v1"),
+    "WarpWaves2": ("Distort.S_WarpWaves2_v1", None),
+    "DistortBlur": ("Distort.S_DistortBlur_v1", None),
+    "WarpDrops": ("Distort.S_WarpDrops_v1", None),
+    "Shake": ("Distort.S_Shake_v1", None),
 }
 # MillSaph's input for each of the reference node's, where they differ (None: MillSaph has
 # none; that input of a job is left out on MillSaph's node).

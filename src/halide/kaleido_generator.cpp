@@ -60,8 +60,8 @@ template <typename T> class KaleidoWarp : public Generator<T> {
         Expr sx = px_.s, sy = py_.s;
         const ms_distort::Reader reader{
             Func(levels), width, height, levels.width() - 1, levels.height() - 1,
-            // (the taps past the edges: clamped)
-            Expr(2), Expr(2), crop_l, w - crop_r, crop_b, h - crop_t, filter, levels_x, levels_y};
+            // (the taps past the edges: as the Wrap modes say)
+            wrap_x, wrap_y, crop_l, w - crop_r, crop_b, h - crop_t, filter, levels_x, levels_y};
         // The Filter's level of detail: of how fast the place changes, from its neighbours.
         Func place("place");
         place(x, y) = {sx, sy};
@@ -191,5 +191,46 @@ class KaleidoTiles : public KaleidoWarp<KaleidoTiles> {
     }
 };
 
+// MS_WarpPolar and MS_WarpFishEye (effects/ms_kaleido.c): the Source's place from the pixel's
+// polar coordinates round Center (q: the pixel less Center over Stretch X, Y).
+//   polar: x = W repeats frac(0.75 - (angle of q - Rotate) / 360), y = (|q| - inner) H /
+//          (outer - inner)
+//   fisheye: Center + q z (1 + amount u^2) / (1 + max(amount, 0)), u = |q| / (W / 2), turned
+//          by -Rotate, less Shift Orig
+enum class Map { polar, fisheye };
+class PlaceWarp : public KaleidoWarp<PlaceWarp> {
+  public:
+    GeneratorParam<Map> map{"map", Map::polar, {{"polar", Map::polar}, {"fisheye", Map::fisheye}}};
+    Input<float> repeats{"repeats"};                             // polar: Angle Repeats
+    Input<float> stretch_x{"stretch_x"}, stretch_y{"stretch_y"}; // polar
+    Input<float> inner{"inner"}, outer{"outer"};                 // polar: the radii (pixels)
+    Input<float> strength{"strength"}, zoom{"zoom"};             // fisheye: Amount, Z Dist
+    Input<float> shift_x{"shift_x"}, shift_y{"shift_y"};         // fisheye: Shift Orig
+    Output<Buffer<float, 3>> output{"output"};
+
+    void generate() {
+        Expr w = cast<float>(source.width()), h = cast<float>(source.height());
+        Expr px = cast<float>(x) + 0.5f - cx, py = cast<float>(y) + 0.5f - cy;
+        Expr ux, uy;
+        if (map == Map::polar) {
+            Expr qx = px / stretch_x, qy = py / stretch_y;
+            // (one turn from the bottom, clockwise, then x Angle Repeats: past one, beyond the
+            // Source's right edge, as Wrap X says)
+            Expr t = 0.75f - (degrees(qy, qx) - rotate) / 360.0f;
+            ux = w * repeats * (t - floor(t));
+            uy = (sqrt(qx * qx + qy * qy) - inner) * h / (outer - inner);
+        } else {
+            Expr u2 = (px * px + py * py) / (0.25f * w * w);
+            Expr g = zoom * (1.0f + strength * u2) / (1.0f + max(strength, 0.0f));
+            const float deg = 3.14159265358979f / 180.0f;
+            Expr cr = cos(-rotate * deg), sr = sin(-rotate * deg);
+            ux = cx + g * (cr * px - sr * py) - shift_x;
+            uy = cy + g * (sr * px + cr * py) - shift_y;
+        }
+        finish(output, ux, uy);
+    }
+};
+
 HALIDE_REGISTER_GENERATOR(Kaleido, ms_kaleido)
+HALIDE_REGISTER_GENERATOR(PlaceWarp, ms_place_warp)
 HALIDE_REGISTER_GENERATOR(KaleidoTiles, ms_kaleido_tiles)

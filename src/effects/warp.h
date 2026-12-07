@@ -14,12 +14,14 @@
 enum { MS_WRAP_NO, MS_WRAP_TILE, MS_WRAP_REFLECT };
 extern const char *const ms_wrap_entries[3];
 // (hide: kept in scripts and presets, not shown; MsParam.hidden)
-#define MS_PARAM_WRAP(n, l, h, hide)                                                               \
+#define MS_PARAM_WRAP(n, l, h, hide) MS_PARAM_WRAP_OF(n, l, h, MS_WRAP_REFLECT, hide)
+// The same, `def` (MS_WRAP_*) by default.
+#define MS_PARAM_WRAP_OF(n, l, h, def_, hide)                                                      \
     {.type = MS_PARAM_CHOICE,                                                                      \
      .name = (n),                                                                                  \
      .label = (l),                                                                                 \
      .hint = (h),                                                                                  \
-     .def = MS_WRAP_REFLECT,                                                                       \
+     .def = (def_),                                                                                \
      .entries = ms_wrap_entries,                                                                   \
      .entry_count = 3,                                                                             \
      .hidden = (hide)}
@@ -72,3 +74,18 @@ size_t ms_warp_levels_floats(int width, int height);
 // Returns Halide's status, with the levels made along each axis in levels_x, levels_y.
 int ms_warp_make_levels(MsApi api, MsImage *source, MsImage *levels, double lod_x, double lod_y,
                         int width, int height, int *levels_x, int *levels_y);
+
+// MS_Distort's warp (effects/ms_distort.c) as another effect uses it: the Source (clip 0)
+// shifted by the slope of a lens (the luma of clip `lens_clip`, or the Source's: -1), blurred
+// by `blur_lens` pixels (its slope x 1 + 80 blur / W), by `amount` x 0.005 x W^2 x the slope,
+// scaled by (rel_x, rel_y) and turned by `rotate` degrees, rounded to 1/256 pixel (`fine`: the
+// amount / 100).
+typedef struct {
+    double amount, rel_x, rel_y, rotate, blur_lens;
+    int fine;
+    double crop[4]; // left, right, bottom, top (pixels)
+    int wrap_x, wrap_y, filter, mask_lens, pre_effect, gpu;
+    int lens_clip, mask_clip;
+    double mask_use, invert_mask, blur_mask;
+} MsDistortSettings;
+int ms_distort_render(const MsRender *r, const MsDistortSettings *d);

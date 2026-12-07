@@ -163,3 +163,6 @@ KaleidoRadial | MS_KaleidoRadial |
 KaleidoRadial nofilter | MS_KaleidoRadial | filter=0
 Kaleido | MS_Kaleido |
 Kaleido oct | MS_Kaleido | Pattern=3
+WarpPolar | MS_WarpPolar |
+WarpFishEye | MS_WarpFishEye |
+WarpPuff | MS_WarpPuff |

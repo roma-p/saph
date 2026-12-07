@@ -183,31 +183,30 @@ static int run(MsApi api, void *user) {
 
 // ---------------------------------------------------------------- render
 
-static int render(const MsRender *r) {
-    const double *v = r->values;
+int ms_distort_render(const MsRender *r, const MsDistortSettings *d) {
     const int width = r->width, height = r->height;
     const double w = r->frame_width; // a width of 1.0 in pixels
-    const double angle = v[ROTATE] * M_PI / 180.0;
+    const double angle = d->rotate * M_PI / 180.0;
     Job job = {.width = width,
                .height = height,
                // Shift = Amount x 0.005 x W x (lens slope per pixel x W).
-               .amount = v[AMOUNT] * 0.005 * w * w,
-               .rel_x = v[REL_X],
-               .rel_y = v[REL_Y],
+               .amount = d->amount * 0.005 * w * w,
+               .rel_x = d->rel_x,
+               .rel_y = d->rel_y,
                .cos_r = cos(angle),
                .sin_r = sin(angle),
-               .blur_lens = v[BLUR_LENS],
-               .crop_l = v[CROP_LEFT],
-               .crop_r = v[CROP_RIGHT],
-               .crop_b = v[CROP_BOTTOM],
-               .crop_t = v[CROP_TOP],
-               .wrap_x = (int)v[WRAP_X],
-               .wrap_y = (int)v[WRAP_Y],
-               .filter = (int)v[FILTER],
-               .mask_lens = (int)v[MASK_LENS],
-               .pre_effect = v[APPLY_MASK] == 1,
-               .gpu = (int)v[ENABLE_GPU]};
-    if (v[FINE])
+               .blur_lens = d->blur_lens,
+               .crop_l = d->crop[0],
+               .crop_r = d->crop[1],
+               .crop_b = d->crop[2],
+               .crop_t = d->crop[3],
+               .wrap_x = d->wrap_x,
+               .wrap_y = d->wrap_y,
+               .filter = d->filter,
+               .mask_lens = d->mask_lens,
+               .pre_effect = d->pre_effect,
+               .gpu = d->gpu};
+    if (d->fine)
         job.amount /= 100.0;
     // a blurred lens' slopes x 1 + 80 Blur Lens (a fraction of the width): 1 + blur / 24 at
     // 1920 wide, 1 + blur / 6 at 480 (the reference's, exact on a ramp at 480 and 960)
@@ -217,7 +216,8 @@ static int render(const MsRender *r) {
     // 4 times the image; only the part the levels need is written, the rest never touched),
     // the mask value.
     const size_t levels_floats = job.filter ? ms_warp_levels_floats(width, height) : 0;
-    const size_t floats[] = {(size_t)width * height * 4, levels_floats, ms_mask_floats(r, MASK)};
+    const size_t floats[] = {(size_t)width * height * 4, levels_floats,
+                             ms_mask_floats(r, d->mask_clip)};
     float *block = malloc(ms_parts_size(floats, ARRAY_SIZE(floats))), *part[ARRAY_SIZE(floats)];
     if (!block)
         return ms_out_of_memory(r);
@@ -231,12 +231,14 @@ static int render(const MsRender *r) {
     largest_image.b.dimensions = 1;
     ms_image(&levels, part[1], 4, 1, 1, 4); // sized by run()
     MsMask mask;
-    ms_mask_init(&mask, r, MASK, SOURCE, &source, part[2], v[MASK_USE], v[INVERT_MASK],
-                 v[BLUR_MASK]);
+    ms_mask_init(&mask, r, d->mask_clip, SOURCE, &source, part[2], d->mask_use, d->invert_mask,
+                 d->blur_mask);
     job.source = &source;
     // Without a Lens, the Source stands in (only read without a Lens); a Lens that is the
     // Source's image itself (the host gives the same pixels): the Source, uploaded once.
-    job.lens = ms_input_or(&lens, r, LENS, r->connected[LENS], &source, SOURCE);
+    job.lens = d->lens_clip >= 0 ? ms_input_or(&lens, r, d->lens_clip, r->connected[d->lens_clip],
+                                               &source, SOURCE)
+                                 : &source;
     job.mask = &mask;
     job.output = &output;
     job.shift = &shift;
@@ -251,6 +253,29 @@ static int render(const MsRender *r) {
                           &output, r->info, r->err, r->err_size);
     free(block);
     return ok;
+}
+
+static int render(const MsRender *r) {
+    const double *v = r->values;
+    const MsDistortSettings d = {.amount = v[AMOUNT],
+                                 .fine = v[FINE] != 0,
+                                 .rel_x = v[REL_X],
+                                 .rel_y = v[REL_Y],
+                                 .rotate = v[ROTATE],
+                                 .blur_lens = v[BLUR_LENS],
+                                 .crop = {v[CROP_LEFT], v[CROP_RIGHT], v[CROP_BOTTOM], v[CROP_TOP]},
+                                 .wrap_x = (int)v[WRAP_X],
+                                 .wrap_y = (int)v[WRAP_Y],
+                                 .filter = (int)v[FILTER],
+                                 .mask_lens = (int)v[MASK_LENS],
+                                 .pre_effect = v[APPLY_MASK] == 1,
+                                 .gpu = (int)v[ENABLE_GPU],
+                                 .lens_clip = LENS,
+                                 .mask_clip = MASK,
+                                 .mask_use = v[MASK_USE],
+                                 .invert_mask = v[INVERT_MASK],
+                                 .blur_mask = v[BLUR_MASK]};
+    return ms_distort_render(r, &d);
 }
 
 const MsEffect ms_distort_effect = {

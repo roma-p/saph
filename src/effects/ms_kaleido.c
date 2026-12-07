@@ -24,6 +24,7 @@
 #include "common/effect.h"
 #include "common/mask.h"
 #include "effects/input.h"
+#include "effects/kaleido.h"
 #include "effects/mask_input.h"
 #include "effects/warp.h"
 #include "engine/engine.h"
@@ -72,7 +73,11 @@ enum {
     CROP_BOTTOM,
     SHOW_CENTER,
 };
-enum { KIND_POLAR, KIND_RADIAL, KIND_TILES };
+enum {
+    KIND_POLAR = MS_KALEIDO_POLAR,
+    KIND_RADIAL = MS_KALEIDO_RADIAL,
+    KIND_TILES = MS_KALEIDO_TILES
+};
 static const char *const patterns[] = {"Kaleido Triangles", "Kaleido Squares", "Kaleido Diamonds",
                                        "Kaleido Oct"};
 enum { TRIANGLES, SQUARES, DIAMONDS, OCT };
@@ -217,20 +222,8 @@ static const MsParam polar_params[] = KALEIDO_PARAMS(KIND_POLAR);
 static const MsParam radial_params[] = KALEIDO_PARAMS(KIND_RADIAL);
 static const MsParam tiles_params[] = KALEIDO_PARAMS(KIND_TILES);
 
-typedef struct {
-    int kind;
-    MsImage *source, *levels, *output;
-    MsMask *mask;
-    int filter, wrap_x, wrap_y;
-    float crop[4]; // left, right, bottom, top
-    float cx, cy, zoom, rotate, amount, repeats, stretch_x, stretch_y, shift_x, shift_y, turn;
-    // MS_Kaleido (kaleido_generator.cpp KaleidoTiles)
-    int pattern;
-    float cell, scale, origin[2], source_turn, inside_zoom, pivot[2], inside_turn, inside[2];
-} Job;
-
-static int run(MsApi api, void *user) {
-    const Job *j = user;
+int ms_kaleido_run(MsApi api, void *user) {
+    const MsKaleidoJob *j = user;
     int status = ms_mask_run(j->mask, api);
     MsImage *levels = j->source;
     int levels_x = 1, levels_y = 1;
@@ -261,6 +254,14 @@ static int run(MsApi api, void *user) {
             MS_FLOAT("pivot_x", j->pivot[0]), MS_FLOAT("pivot_y", j->pivot[1]),
             MS_FLOAT("inside_turn", j->inside_turn), MS_FLOAT("inside_x", j->inside[0]),
             MS_FLOAT("inside_y", j->inside[1]), MS_IMAGE("output", j->output));
+    if (j->kind == MS_WARP_POLAR || j->kind == MS_WARP_FISHEYE)
+        return MS_KERNEL(j->kind == MS_WARP_POLAR ? MS_K_PLACE_WARP_POLAR : MS_K_PLACE_WARP_FISHEYE,
+                         api, WARP_ARGS(j, levels, levels_x, levels_y),
+                         MS_FLOAT("repeats", j->repeats), MS_FLOAT("stretch_x", j->stretch_x),
+                         MS_FLOAT("stretch_y", j->stretch_y), MS_FLOAT("inner", j->inner),
+                         MS_FLOAT("outer", j->outer), MS_FLOAT("strength", j->strength),
+                         MS_FLOAT("zoom", j->zoom), MS_FLOAT("shift_x", j->shift_x),
+                         MS_FLOAT("shift_y", j->shift_y), MS_IMAGE("output", j->output));
     return MS_KERNEL(j->kind == KIND_POLAR ? MS_K_KALEIDO_POLAR : MS_K_KALEIDO_RADIAL, api,
                      WARP_ARGS(j, levels, levels_x, levels_y), MS_FLOAT("zoom", j->zoom),
                      MS_FLOAT("repeats", j->repeats), MS_FLOAT("stretch_x", j->stretch_x),
@@ -271,7 +272,7 @@ static int run(MsApi api, void *user) {
 
 // MS_Kaleido's pattern (see kaleido_generator.cpp KaleidoTiles), at Z Dist z: its tiles 2 / z
 // times their size at 2, the Source the same whatever z (W, H: the frame's size; pixels).
-static void tiles(const double *v, double w, double h, Job *j) {
+static void tiles(const double *v, double w, double h, MsKaleidoJob *j) {
     const double z = fmax(v[Z_DIST], 0.01), k = 2.0 / z;
     j->pattern = (int)v[PATTERN];
     j->rotate = (float)v[ROTATE];
@@ -298,44 +299,49 @@ static void tiles(const double *v, double w, double h, Job *j) {
     j->inside[0] = (float)v[INSIDE_SHIFT_X], j->inside[1] = (float)v[INSIDE_SHIFT_Y];
 }
 
-static int render_with(const MsRender *r, int kind) {
-    const double *v = r->values;
+int ms_kaleido_render(const MsRender *r, MsKaleidoJob *j, double mask_use, double invert_mask,
+                      double blur_mask) {
     const int width = r->width, height = r->height;
-    const int filter = v[FILTER] != 0;
     MsImage source, output, levels;
-    ms_input_image(&source, r, SOURCE);
+    ms_input_image(&source, r, 0);
     ms_output_image(&output, r);
-    const size_t floats[] = {ms_mask_floats(r, MASK),
-                             filter ? ms_warp_levels_floats(width, height) : 0};
+    const size_t floats[] = {ms_mask_floats(r, 1),
+                             j->filter ? ms_warp_levels_floats(width, height) : 0};
     float *block = malloc(ms_parts_size(floats, ARRAY_SIZE(floats))), *part[ARRAY_SIZE(floats)];
     if (!block)
         return ms_out_of_memory(r);
     ms_parts(block, floats, ARRAY_SIZE(floats), part);
     MsMask mask;
-    ms_mask_init(&mask, r, MASK, SOURCE, &source, part[0], v[MASK_USE], v[INVERT_MASK],
-                 v[BLUR_MASK]);
-    ms_image(&levels, part[1], 4, 1, 1, 4); // sized by run
+    ms_mask_init(&mask, r, 1, 0, &source, part[0], mask_use, invert_mask, blur_mask);
+    ms_image(&levels, part[1], 4, 1, 1, 4); // sized by ms_kaleido_run
+    j->source = &source, j->levels = &levels, j->output = &output, j->mask = &mask;
+    MsImage *const inputs[] = {&source, mask.input};
+    MsImage *const between[] = {ms_mask_between(&mask), j->filter ? &levels : NULL};
+    const int ok = ms_run(ms_kaleido_run, j, inputs, ARRAY_SIZE(inputs), between,
+                          ARRAY_SIZE(between), &output, r->info, r->err, r->err_size);
+    free(block);
+    return ok;
+}
+
+static int render_with(const MsRender *r, int kind) {
+    const double *v = r->values;
     const double w = r->frame_width, h = r->frame_height;
-    Job j = {.kind = kind,
-             .source = &source,
-             .levels = &levels,
-             .output = &output,
-             .mask = &mask,
-             .filter = filter,
-             .wrap_x = kind == KIND_RADIAL  ? (int)v[WRAP]
-                       : kind == KIND_TILES ? (int)v[WRAP_X]
-                                            : MS_WRAP_REFLECT,
-             .wrap_y = kind == KIND_RADIAL  ? (int)v[WRAP]
-                       : kind == KIND_TILES ? (int)v[WRAP_Y]
-                                            : MS_WRAP_REFLECT,
-             .crop = {(float)v[CROP_LEFT], (float)v[CROP_RIGHT], (float)v[CROP_BOTTOM],
-                      (float)v[CROP_TOP]},
-             .cx = (float)v[CENTER],
-             .cy = (float)v[CENTER_Y],
-             .zoom = (float)(2.0 * v[Z_DIST]),
-             .amount = (float)v[KALEIDO_AMOUNT],
-             .stretch_x = (float)fmax(v[STRETCH_X], 1e-6),
-             .stretch_y = (float)fmax(v[STRETCH_Y], 1e-6)};
+    MsKaleidoJob j = {.kind = kind,
+                      .filter = v[FILTER] != 0,
+                      .wrap_x = kind == KIND_RADIAL  ? (int)v[WRAP]
+                                : kind == KIND_TILES ? (int)v[WRAP_X]
+                                                     : MS_WRAP_REFLECT,
+                      .wrap_y = kind == KIND_RADIAL  ? (int)v[WRAP]
+                                : kind == KIND_TILES ? (int)v[WRAP_Y]
+                                                     : MS_WRAP_REFLECT,
+                      .crop = {(float)v[CROP_LEFT], (float)v[CROP_RIGHT], (float)v[CROP_BOTTOM],
+                               (float)v[CROP_TOP]},
+                      .cx = (float)v[CENTER],
+                      .cy = (float)v[CENTER_Y],
+                      .zoom = (float)(2.0 * v[Z_DIST]),
+                      .amount = (float)v[KALEIDO_AMOUNT],
+                      .stretch_x = (float)fmax(v[STRETCH_X], 1e-6),
+                      .stretch_y = (float)fmax(v[STRETCH_Y], 1e-6)};
     if (kind == KIND_POLAR) {
         j.rotate = (float)v[ROTATE];
         j.repeats = (float)v[ANGLE_REPEATS];
@@ -353,12 +359,7 @@ static int render_with(const MsRender *r, int kind) {
         j.shift_x = (float)(1.5 * w - v[CENTER] - v[SHIFT_INSIDE]);
         j.shift_y = (float)(1.5 * h - v[CENTER_Y] - v[SHIFT_INSIDE_Y]);
     }
-    MsImage *const inputs[] = {&source, mask.input};
-    MsImage *const between[] = {ms_mask_between(&mask), filter ? &levels : NULL};
-    const int ok = ms_run(run, &j, inputs, ARRAY_SIZE(inputs), between, ARRAY_SIZE(between),
-                          &output, r->info, r->err, r->err_size);
-    free(block);
-    return ok;
+    return ms_kaleido_render(r, &j, v[MASK_USE], v[INVERT_MASK], v[BLUR_MASK]);
 }
 
 // KaleidoRadial changes over time with a Rotate Inside Speed.
