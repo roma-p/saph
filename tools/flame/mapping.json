@@ -6882,6 +6882,572 @@
    "type_differs": [],
    "value_differs": []
   },
+  "Shake": {
+   "matched": {
+    "amplitude": {
+     "our_value": null,
+     "ours": "amplitude",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "apply_mask": {
+     "our_value": "0",
+     "ours": "apply_mask",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Popup"
+    },
+    "blue_amplitude": {
+     "our_value": null,
+     "ours": "blue_amplitude",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "blue_phase": {
+     "our_value": null,
+     "ours": "blue_phase",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "blur_mask": {
+     "our_value": "0.100000001",
+     "ours": "blur_mask",
+     "same_default": true,
+     "scales": "width",
+     "theirs": "0.100000001",
+     "type": "Float"
+    },
+    "center_bias": {
+     "our_value": null,
+     "ours": "center_bias",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "crop_bottom": {
+     "our_value": "0",
+     "ours": "crop_bottom",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Float"
+    },
+    "crop_left": {
+     "our_value": "0",
+     "ours": "crop_left",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Float"
+    },
+    "crop_right": {
+     "our_value": "0",
+     "ours": "crop_right",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Float"
+    },
+    "crop_top": {
+     "our_value": "0",
+     "ours": "crop_top",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Float"
+    },
+    "drift": {
+     "our_value": null,
+     "ours": "drift",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "frequency": {
+     "our_value": null,
+     "ours": "frequency",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "green_amplitude": {
+     "our_value": null,
+     "ours": "green_amplitude",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "green_phase": {
+     "our_value": null,
+     "ours": "green_phase",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "invert_mask": {
+     "our_value": "0",
+     "ours": "invert_mask",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Toggle"
+    },
+    "mask_use": {
+     "our_value": "0",
+     "ours": "mask_use",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Popup"
+    },
+    "mo_blur_length": {
+     "our_value": null,
+     "ours": "mo_blur_length",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "motion_blur": {
+     "our_value": "0",
+     "ours": "motion_blur",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Toggle"
+    },
+    "phase": {
+     "our_value": null,
+     "ours": "phase",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "red_amplitude": {
+     "our_value": null,
+     "ours": "red_amplitude",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "red_phase": {
+     "our_value": null,
+     "ours": "red_phase",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "rgb_frequency": {
+     "our_value": null,
+     "ours": "rgb_frequency",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "rgb_randomness": {
+     "our_value": null,
+     "ours": "rgb_randomness",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "seed": {
+     "our_value": null,
+     "ours": "seed",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "stillness": {
+     "our_value": null,
+     "ours": "stillness",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "style": {
+     "our_value": "0",
+     "ours": "style",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Popup"
+    },
+    "tilt_phase": {
+     "our_value": null,
+     "ours": "tilt_phase",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "tilt_rand_amp": {
+     "our_value": null,
+     "ours": "tilt_rand_amp",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "tilt_rand_freq": {
+     "our_value": null,
+     "ours": "tilt_rand_freq",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "tilt_wave_amp": {
+     "our_value": null,
+     "ours": "tilt_wave_amp",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "tilt_wave_freq": {
+     "our_value": null,
+     "ours": "tilt_wave_freq",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "twitch_frequency": {
+     "our_value": null,
+     "ours": "twitch_frequency",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "wrap_x": {
+     "our_value": "2",
+     "ours": "wrap_x",
+     "same_default": true,
+     "scales": null,
+     "theirs": "2",
+     "type": "Popup"
+    },
+    "wrap_y": {
+     "our_value": "2",
+     "ours": "wrap_y",
+     "same_default": true,
+     "scales": null,
+     "theirs": "2",
+     "type": "Popup"
+    },
+    "x_phase": {
+     "our_value": null,
+     "ours": "x_phase",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "x_rand_amp": {
+     "our_value": "1.60000002",
+     "ours": "x_rand_amp",
+     "same_default": true,
+     "scales": "width",
+     "theirs": "1.60000002",
+     "type": "Float"
+    },
+    "x_rand_freq": {
+     "our_value": null,
+     "ours": "x_rand_freq",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "x_wave_amp": {
+     "our_value": "0",
+     "ours": "x_wave_amp",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Float"
+    },
+    "x_wave_freq": {
+     "our_value": null,
+     "ours": "x_wave_freq",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "y_phase": {
+     "our_value": null,
+     "ours": "y_phase",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "y_rand_amp": {
+     "our_value": "0.800000012",
+     "ours": "y_rand_amp",
+     "same_default": true,
+     "scales": "width",
+     "theirs": "0.800000012",
+     "type": "Float"
+    },
+    "y_rand_freq": {
+     "our_value": null,
+     "ours": "y_rand_freq",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "y_wave_amp": {
+     "our_value": "0",
+     "ours": "y_wave_amp",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Float"
+    },
+    "y_wave_freq": {
+     "our_value": null,
+     "ours": "y_wave_freq",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "z_dist": {
+     "our_value": null,
+     "ours": "z_dist",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "z_phase": {
+     "our_value": null,
+     "ours": "z_phase",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "z_rand_amp": {
+     "our_value": "0",
+     "ours": "z_rand_amp",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Float"
+    },
+    "z_rand_freq": {
+     "our_value": null,
+     "ours": "z_rand_freq",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "z_wave_amp": {
+     "our_value": "0",
+     "ours": "z_wave_amp",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Float"
+    },
+    "z_wave_freq": {
+     "our_value": null,
+     "ours": "z_wave_freq",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    }
+   },
+   "menus": {
+    "apply_mask": {
+     "index_map": [
+      0,
+      1
+     ],
+     "ours": [
+      "Post-effect",
+      "Pre-effect"
+     ],
+     "theirs": [
+      "Post-effect",
+      "Pre-effect"
+     ],
+     "unmapped": [],
+     "verdict": "identical (their list scoped ours)"
+    },
+    "style": {
+     "index_map": [
+      0,
+      1,
+      2
+     ],
+     "ours": [
+      "Normal",
+      "Twitchy",
+      "Jumpy"
+     ],
+     "theirs": [
+      "Normal",
+      "Twitchy",
+      "Jumpy"
+     ],
+     "unmapped": [],
+     "verdict": "identical"
+    }
+   },
+   "only_ours": [],
+   "only_theirs": {
+    "blur_mocha": {
+     "default": "0",
+     "drop": "their planar-tracker mask group",
+     "label": "Blur Mocha",
+     "scales": null,
+     "type": "Float"
+    },
+    "bypass_mocha": {
+     "default": "0",
+     "drop": "their planar-tracker mask group",
+     "label": "Bypass Mocha",
+     "scales": null,
+     "type": "Toggle"
+    },
+    "combine_masks": {
+     "default": "0",
+     "drop": "their planar-tracker mask group",
+     "label": "Combine Masks",
+     "scales": null,
+     "type": "Popup"
+    },
+    "dilate_mocha": {
+     "default": null,
+     "drop": "their planar-tracker mask group",
+     "label": "Dilate Mocha",
+     "scales": null,
+     "type": "Float"
+    },
+    "dilation_quality": {
+     "default": "0",
+     "drop": "their planar-tracker mask group",
+     "label": "Dilation Quality",
+     "scales": null,
+     "type": "Popup"
+    },
+    "enable_gpu": {
+     "default": "1",
+     "drop": "their GPU switch",
+     "label": "Enable GPU",
+     "scales": null,
+     "type": "Toggle"
+    },
+    "invert_mocha": {
+     "default": "0",
+     "drop": "their planar-tracker mask group",
+     "label": "Invert Mocha",
+     "scales": null,
+     "type": "Toggle"
+    },
+    "mocha_opacity": {
+     "default": null,
+     "drop": "their planar-tracker mask group",
+     "label": "Mocha Opacity",
+     "scales": null,
+     "type": "Float"
+    },
+    "mocha_project": {
+     "default": "",
+     "drop": "their planar-tracker mask group",
+     "label": "Mocha Project",
+     "scales": null,
+     "type": "TextField"
+    },
+    "resize_mocha": {
+     "default": null,
+     "drop": "their planar-tracker mask group",
+     "label": "Resize Mocha",
+     "scales": null,
+     "type": "Float"
+    },
+    "resize_rel_x": {
+     "default": null,
+     "drop": "their planar-tracker mask group",
+     "label": "Resize Rel X",
+     "scales": null,
+     "type": "Float"
+    },
+    "resize_rel_y": {
+     "default": null,
+     "drop": "their planar-tracker mask group",
+     "label": "Resize Rel Y",
+     "scales": null,
+     "type": "Float"
+    },
+    "shift_mocha_x": {
+     "default": "0",
+     "drop": "their planar-tracker mask group",
+     "label": "Shift Mocha X",
+     "scales": null,
+     "type": "Float"
+    },
+    "shift_mocha_y": {
+     "default": "0",
+     "drop": "their planar-tracker mask group",
+     "label": "Shift Mocha Y",
+     "scales": null,
+     "type": "Float"
+    },
+    "show_mocha_only": {
+     "default": "0",
+     "drop": "their planar-tracker mask group",
+     "label": "Show Mocha Only",
+     "scales": null,
+     "type": "Toggle"
+    },
+    "version": {
+     "default": null,
+     "drop": "the plugin's own version stamp",
+     "label": "version",
+     "scales": null,
+     "type": "Float"
+    },
+    "version2": {
+     "default": "7524757",
+     "drop": "the plugin's own version stamp",
+     "label": "version2",
+     "scales": null,
+     "type": "Int"
+    }
+   },
+   "renamed": {},
+   "type_differs": [],
+   "value_differs": []
+  },
   "SoftFocus": {
    "matched": {
     "blur_mask": {
@@ -8171,6 +8737,356 @@
    ],
    "value_differs": []
   },
+  "WarpDrops": {
+   "matched": {
+    "amplitude": {
+     "our_value": null,
+     "ours": "amplitude",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "blur_mask": {
+     "our_value": "0",
+     "ours": "blur_mask",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Float"
+    },
+    "crop_bottom": {
+     "our_value": "0",
+     "ours": "crop_bottom",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Float"
+    },
+    "crop_left": {
+     "our_value": "0",
+     "ours": "crop_left",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Float"
+    },
+    "crop_right": {
+     "our_value": "0",
+     "ours": "crop_right",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Float"
+    },
+    "crop_top": {
+     "our_value": "0",
+     "ours": "crop_top",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Float"
+    },
+    "filter": {
+     "our_value": "1",
+     "ours": "filter",
+     "same_default": true,
+     "scales": null,
+     "theirs": "1",
+     "type": "Toggle"
+    },
+    "frequency": {
+     "our_value": null,
+     "ours": "frequency",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "inner_radius": {
+     "our_value": "0",
+     "ours": "inner_radius",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Float"
+    },
+    "inner_softness": {
+     "our_value": "0.800000012",
+     "ours": "inner_softness",
+     "same_default": true,
+     "scales": "width",
+     "theirs": "0.800000012",
+     "type": "Float"
+    },
+    "invert_mask": {
+     "our_value": "0",
+     "ours": "invert_mask",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Toggle"
+    },
+    "mask_use": {
+     "our_value": "0",
+     "ours": "mask_use",
+     "same_default": true,
+     "scales": null,
+     "theirs": "0",
+     "type": "Popup"
+    },
+    "max_centers": {
+     "our_type": "Float",
+     "our_value": null,
+     "ours": "max_centers",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Int"
+    },
+    "outer_radius": {
+     "our_value": "4",
+     "ours": "outer_radius",
+     "same_default": true,
+     "scales": "width",
+     "theirs": "4",
+     "type": "Float"
+    },
+    "outer_softness": {
+     "our_value": "4",
+     "ours": "outer_softness",
+     "same_default": true,
+     "scales": "width",
+     "theirs": "4",
+     "type": "Float"
+    },
+    "phase_speed": {
+     "our_value": null,
+     "ours": "phase_speed",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "phase_start": {
+     "our_value": null,
+     "ours": "phase_start",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "rel_height": {
+     "our_value": null,
+     "ours": "rel_height",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "rotate_rel_h": {
+     "our_value": null,
+     "ours": "rotate_rel_h",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "threshold_cntrs": {
+     "our_value": null,
+     "ours": "threshold_cntrs",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    },
+    "wrap_x": {
+     "our_value": "2",
+     "ours": "wrap_x",
+     "same_default": true,
+     "scales": null,
+     "theirs": "2",
+     "type": "Popup"
+    },
+    "wrap_y": {
+     "our_value": "2",
+     "ours": "wrap_y",
+     "same_default": true,
+     "scales": null,
+     "theirs": "2",
+     "type": "Popup"
+    },
+    "z_dist": {
+     "our_value": null,
+     "ours": "z_dist",
+     "same_default": true,
+     "scales": null,
+     "theirs": null,
+     "type": "Float"
+    }
+   },
+   "menus": {},
+   "only_ours": [
+    "showfrequency",
+    "showinnerradius",
+    "showouterradius",
+    "showrotaterelh"
+   ],
+   "only_theirs": {
+    "blur_mocha": {
+     "default": "0",
+     "drop": "their planar-tracker mask group",
+     "label": "Blur Mocha",
+     "scales": null,
+     "type": "Float"
+    },
+    "bypass_mocha": {
+     "default": "0",
+     "drop": "their planar-tracker mask group",
+     "label": "Bypass Mocha",
+     "scales": null,
+     "type": "Toggle"
+    },
+    "combine_masks": {
+     "default": "0",
+     "drop": "their planar-tracker mask group",
+     "label": "Combine Masks",
+     "scales": null,
+     "type": "Popup"
+    },
+    "dilate_mocha": {
+     "default": null,
+     "drop": "their planar-tracker mask group",
+     "label": "Dilate Mocha",
+     "scales": null,
+     "type": "Float"
+    },
+    "dilation_quality": {
+     "default": "0",
+     "drop": "their planar-tracker mask group",
+     "label": "Dilation Quality",
+     "scales": null,
+     "type": "Popup"
+    },
+    "enable_gpu": {
+     "default": "1",
+     "drop": "their GPU switch",
+     "label": "Enable GPU",
+     "scales": null,
+     "type": "Toggle"
+    },
+    "invert_mocha": {
+     "default": "0",
+     "drop": "their planar-tracker mask group",
+     "label": "Invert Mocha",
+     "scales": null,
+     "type": "Toggle"
+    },
+    "mocha_opacity": {
+     "default": null,
+     "drop": "their planar-tracker mask group",
+     "label": "Mocha Opacity",
+     "scales": null,
+     "type": "Float"
+    },
+    "mocha_project": {
+     "default": "",
+     "drop": "their planar-tracker mask group",
+     "label": "Mocha Project",
+     "scales": null,
+     "type": "TextField"
+    },
+    "resize_mocha": {
+     "default": null,
+     "drop": "their planar-tracker mask group",
+     "label": "Resize Mocha",
+     "scales": null,
+     "type": "Float"
+    },
+    "resize_rel_x": {
+     "default": null,
+     "drop": "their planar-tracker mask group",
+     "label": "Resize Rel X",
+     "scales": null,
+     "type": "Float"
+    },
+    "resize_rel_y": {
+     "default": null,
+     "drop": "their planar-tracker mask group",
+     "label": "Resize Rel Y",
+     "scales": null,
+     "type": "Float"
+    },
+    "shift_mocha_x": {
+     "default": "0",
+     "drop": "their planar-tracker mask group",
+     "label": "Shift Mocha X",
+     "scales": null,
+     "type": "Float"
+    },
+    "shift_mocha_y": {
+     "default": "0",
+     "drop": "their planar-tracker mask group",
+     "label": "Shift Mocha Y",
+     "scales": null,
+     "type": "Float"
+    },
+    "show_frequency": {
+     "default": "1",
+     "drop": "a viewer overlay toggle",
+     "label": "Show Frequency",
+     "scales": null,
+     "type": "Toggle"
+    },
+    "show_inner_radius": {
+     "default": "1",
+     "drop": "a viewer overlay toggle",
+     "label": "Show Inner Radius",
+     "scales": null,
+     "type": "Toggle"
+    },
+    "show_mocha_only": {
+     "default": "0",
+     "drop": "their planar-tracker mask group",
+     "label": "Show Mocha Only",
+     "scales": null,
+     "type": "Toggle"
+    },
+    "show_outer_radius": {
+     "default": "1",
+     "drop": "a viewer overlay toggle",
+     "label": "Show Outer Radius",
+     "scales": null,
+     "type": "Toggle"
+    },
+    "show_rotate_rel_h": {
+     "default": "1",
+     "drop": "a viewer overlay toggle",
+     "label": "Show Rotate Rel H",
+     "scales": null,
+     "type": "Toggle"
+    },
+    "version": {
+     "default": null,
+     "drop": "the plugin's own version stamp",
+     "label": "version",
+     "scales": null,
+     "type": "Float"
+    },
+    "version2": {
+     "default": "10995097",
+     "drop": "the plugin's own version stamp",
+     "label": "version2",
+     "scales": null,
+     "type": "Int"
+    }
+   },
+   "renamed": {},
+   "type_differs": [
+    "max_centers"
+   ],
+   "value_differs": []
+  },
   "WarpFishEye": {
    "matched": {
     "amount": {
@@ -9340,5 +10256,5 @@
   1920,
   1080
  ],
- "pass": "/Users/romainpelle/millsaph_flame/test_batch/millsaph_describe_all_20261208-133546_batch"
+ "pass": "/Users/romainpelle/millsaph_flame/test_batch/millsaph_describe_all_20261208-174149_batch"
 }

@@ -22,7 +22,7 @@
 # "all" builds a node for EVERY pair, theirs and ours side by side (two nodes per effect, named
 # so their files pair up). Their saved parameters are then a description of both plugins in the
 # same format: each parameter's name, type and, where Flame writes it, its value and default.
-# That is what the mapping table is built from. It creates about 60 nodes and takes a while.
+# That is what the mapping table is built from. It creates about 65 nodes and takes a while.
 #
 # -> the setup in ~/millsaph_flame/test_batch/, a report in ~/millsaph_flame/testbatch/<date>/
 #

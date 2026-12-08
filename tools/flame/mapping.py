@@ -123,16 +123,19 @@ def our_menus():
 
 
 def save_templates(folder, out):
-    """Our side of a describe pass, named by effect: what a conversion rebuilds nodes from."""
-    import shutil
+    """Our side of a describe pass, named by effect: what a conversion rebuilds nodes from.
+    The pass's node names lose their order prefix (T<nn>_), which shifts whenever an effect
+    is added and would otherwise change every template after it."""
     os.makedirs(out, exist_ok=True)
     kept = 0
     for name in sorted(os.listdir(folder)):
         m = re.match(r"T\d+_(%s.+)\.(openfx_node|params\.xml)$" % OURS, name)
         if not m:
             continue
-        shutil.copyfile(os.path.join(folder, name),
-                        os.path.join(out, "%s.%s" % (m.group(1), m.group(2))))
+        text = open(os.path.join(folder, name)).read()
+        text = re.sub(r"\bT\d+_(%s)" % OURS, r"\1", text)
+        with open(os.path.join(out, "%s.%s" % (m.group(1), m.group(2))), "w") as f:
+            f.write(text)
         kept += 1
     return kept
 
