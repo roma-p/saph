@@ -7,7 +7,12 @@
 # schematic: MillSaph > ... . Remove the file to remove the menu.
 #
 # The scripts are found through MILLSAPH_FLAME_TOOLS (a folder), else TOOLS below. What each
-# one does, and what it writes, is in its own header: inspect_ofx.py, make_test_batch.py.
+# one does, and what it writes, is in its own header: convert_batch.py, convert_setup.py,
+# inspect_ofx.py, make_test_batch.py, mapping.py.
+#
+# The menu holds what an artist needs; the rest is ours, to measure and to find things out, and
+# it only shows with MILLSAPH_FLAME_DEV=1 in the environment Flame is started in. A delivered
+# machine therefore gets the short menu without anything to remember.
 import os
 import traceback
 
@@ -63,16 +68,19 @@ def _test_batch_720(selection):
     _run("make_test_batch.py", "MILLSAPH_TEST_BATCH", "6 1280x720")
 
 
+# what an artist needs
+ACTIONS = [{"name": "Convert this Batch Group", "execute": _convert}]
+# ours: measuring, and finding out what a Flame does (MILLSAPH_FLAME_DEV=1)
+DEV_ACTIONS = [{"name": "Convert the test setup and open it", "execute": _load_converted},
+               {"name": "Inspect OFX nodes", "execute": _inspect},
+               {"name": "Inspect every Batch Group", "execute": _inspect_all},
+               {"name": "Build the migration test batch", "execute": _test_batch},
+               {"name": "Build the migration test batch at 1280x720", "execute": _test_batch_720},
+               {"name": "Describe every effect, theirs and ours (slow)", "execute": _describe_all},
+               {"name": "Probe our plugins", "execute": _probe}]
+
+
 def get_batch_custom_ui_actions():
-    return [{"name": "MillSaph",
-             "actions": [{"name": "Convert this Batch Group", "execute": _convert},
-                         {"name": "Convert the test setup and open it",
-                          "execute": _load_converted},
-                         {"name": "Inspect OFX nodes", "execute": _inspect},
-                         {"name": "Inspect every Batch Group", "execute": _inspect_all},
-                         {"name": "Build the migration test batch", "execute": _test_batch},
-                         {"name": "Build the migration test batch at 1280x720",
-                          "execute": _test_batch_720},
-                         {"name": "Describe every effect, theirs and ours (slow)",
-                          "execute": _describe_all},
-                         {"name": "Probe our plugins", "execute": _probe}]}]
+    if os.environ.get("MILLSAPH_FLAME_DEV") in ("1", "true", "yes"):
+        return [{"name": "MillSaph", "actions": ACTIONS + DEV_ACTIONS}]
+    return [{"name": "MillSaph", "actions": ACTIONS}]
