@@ -56,26 +56,59 @@ for the API the effects run on. The first 5000 renders of a session also log whe
 time goes, their settings and the API they ran on. The MS_Test effect shows
 it in its "Runs on" line.
 
-GPU versions: BandPass (large blurs at the same cost as small ones); EdgeAwareBlur Sharp,
-Softer and Soft, with their Edge Smooth (Soft where the profile says so: on an M1 Pro its
-CPU is faster); Distort (its Enable GPU off forces the CPU); Mosaic, with its Smooth Colors; Glow; EdgeBlur; RackDefocus (a convolution by FFT); Glint; Glare (its style's elements, then a convolution by FFT); LensFlare (its lens's elements drawn along the flare's axis, textured by the lens's own images or by MillSaph's generated ones (an element's "image": {"generate": "dirt", "glint", "ramp" or "iris", "seed", "amount", "scale", "detail", "sides", "texels"}: generated on the CPU before the rest), its Preset menu (MillSaph's own lenses, presets/lensflare, written by tools/presets/make_lensflare_presets.py and compiled in), its Edit Lens button (MillSaph's lens editor, src/editor: millsaph_lens_editor, built into the bundle next to the plugin with Dear ImGui and GLFW (MILLSAPH_EDITOR), run and waited for; what it applies becomes the Lens text; OFX hosts for now), its viewer overlay (Scale Widths and Rel Heights round the hotspot, the hotspot and the pivot, dragged), its Atmosphere and Diffraction Glow; with an Atmosphere or a Flicker that moves, or the Motion Blur, it changes over time and the hosts render every frame, else they keep it). JpegDamage changes over time with Jitter Frames only. EdgeAwareBlur without blur, or
-with an Edge Threshold of 0, tells the host that it leaves the Source as it is: the host
-skips it, and so does Mosaic with a Mix With Source of 1, and Glow without glow (Brightness
-or Color 0) in Add, Screen or Difference, and EdgeBlur without blur (Blur Width under a pixel,
-or Edge Strength 0), and RackDefocus without a lens nor a change of the colors (or a Mix
-With Source of 1), and Glare without glare (Size, Brightness or Scale Colors 0) over the whole
-Source, and LensFlare without flare (Scale Widths, Brightness or Color 0) screened or added
-over the whole Source. The GPU memory of a render's images is kept for the
-next renders, up to 1/16 of the machine's memory (at most 2 GB). Which version is faster
-depends on the GPU: `src/effects/profile.c` holds those choices per API (measured on an M1
-Pro; `tools/perf/` measures them on another machine).
+GPU versions:
+
+- BandPass (large blurs at the same cost as small ones); EdgeAwareBlur Sharp, Softer and
+  Soft, with their Edge Smooth (Soft where the profile says so: on an M1 Pro its CPU is
+  faster); Glow; EdgeBlur; RackDefocus (a convolution by FFT); SoftFocus.
+- Distort and DistortBlur (their Enable GPU off forces the CPU); Mosaic, with its Smooth
+  Colors; JpegDamage; PixelSort; FlickerMatch, FlickerMatchColor, Flicker; TVDamage.
+- Glint; Glare (its style's elements, then a convolution by FFT).
+- LensFlare: its lens's elements drawn along the flare's axis, textured by the lens's own
+  images or by MillSaph's generated ones (an element's "image": {"generate": "dirt", "glint",
+  "ramp" or "iris", "seed", "amount", "scale", "detail", "sides", "texels"}: generated on the
+  CPU before the rest), its Atmosphere and Diffraction Glow. Its Preset menu holds
+  MillSaph's own lenses (presets/lensflare, written by tools/presets/make_lensflare_presets.py
+  and compiled in); its Edit Lens button runs MillSaph's lens editor (src/editor:
+  millsaph_lens_editor, built into the bundle next to the plugin with Dear ImGui and GLFW
+  (MILLSAPH_EDITOR)) and waits for it; what it applies becomes the Lens text (OFX hosts for
+  now).
+- Emboss, EmbossShiny, EmbossDistort, EmbossGlass, TextureNoiseEmboss.
+- Kaleido, KaleidoPolar, KaleidoRadial; WarpPolar, WarpFishEye, WarpPuff (Distort's warp, the
+  Source its own lens), WarpWaves2, WarpDrops (its drops found on the GPU too).
+- Shake (its moves, then the warp).
+
+Effects that change over time tell the host, which then renders every frame (else it keeps
+the frame): Flicker and TVDamage always; Glow with an Atmosphere that moves; LensFlare with an
+Atmosphere or a Flicker that moves, or the Motion Blur; JpegDamage with Jitter Frames only;
+KaleidoRadial with a Rotate Inside Speed; WarpWaves2 and WarpDrops with a Phase Speed; Shake
+when something moves (Amplitude, Frequency, and a random or wave motion on an axis).
+
+EdgeAwareBlur without blur, or with an Edge Threshold of 0, tells the host that it leaves the
+Source as it is: the host skips it, and so does Mosaic with a Mix With Source of 1, and Glow
+without glow (Brightness or Color 0) in Add, Screen or Difference, and EdgeBlur without blur
+(Blur Width under a pixel, or Edge Strength 0), and RackDefocus without a lens nor a change of
+the colors (or a Mix With Source of 1), and Glare without glare (Size, Brightness or Scale
+Colors 0) over the whole Source, and LensFlare without flare (Scale Widths, Brightness or
+Color 0) screened or added over the whole Source, and PixelSort with a Mix With Source of 1,
+and FlickerMatch and FlickerMatchColor without a Match input, and Flicker with a gain of 1 in
+every channel.
+
+The GPU memory of a render's images is kept for the next renders, up to 1/16 of the machine's
+memory (at most 2 GB). Which version is faster depends on the GPU: `src/effects/profile.c`
+holds those choices per API (measured on an M1 Pro; `tools/perf/` measures them on another
+machine).
 
 Viewer overlays (OFX hosts; src/ofx/overlay.c, the host's Draw Suite or OpenGL, each effect's
 shapes in its MsEffect.overlay): the widths of BandPass, EdgeAwareBlur, EdgeBlur, Glow,
-RackDefocus and Glare as circles round the frame's middle, with arrows for their relative
-width and height; Glint's rays and sizes; LensFlare's Scale Widths round the hotspot, the
-hotspot and the pivot; FlickerMatch's rectangle. The shape under the pen is lit (yellow);
-dragging it edits the parameters it is drawn from. Each has its Show checkbox.
+RackDefocus, Glare and SoftFocus as circles round the frame's middle, with arrows for their
+relative width and height; Glint's rays and sizes; LensFlare's Scale Widths round the hotspot,
+the hotspot and the pivot; FlickerMatch's rectangle; the Emboss effects' Light Dir as a sun;
+the Center of Kaleido, KaleidoPolar, KaleidoRadial, WarpPolar and WarpFishEye; WarpPolar's
+inner and outer radii (with Stretch X and Y's arrows) and its Angle; WarpDrops' radii, a
+ripple's length (with Rel Height's arrow) and Rotate Rel H, round the frame's middle. The
+shape under the pen is lit (yellow); dragging it edits the parameters it is drawn from. Each
+has its Show checkbox.
 
 Images: RGBA in 32-bit or 16-bit floats, whichever the host works in (a 16-bit project stays
 16-bit); the effects compute in 32-bit floats, the 16-bit images converted on the GPU (less to
@@ -85,11 +118,24 @@ twice as fast). An input plugged into the same image as the Source is copied onc
 Images narrower or shorter than 16 pixels are not supported yet: the render fails with a
 message.
 
+## Parameters
+
+Sizes (widths, heights, radii) are kept as a fraction of the frame width or height and given
+to OFX hosts as normalised X / Y (`src/ofx/plugin.c`): a host that converts them (Nuke) shows
+pixels of the project's frame; one that does not shows the fraction (0.1 for 192 pixels in a
+1920-wide frame). The render is the same either way, only the number shown differs. Flame may
+show the fraction (to be confirmed). Positions are pixels of the frame, their defaults set as
+fractions of it. Angles are in degrees. After Effects shows widths as a percentage of the
+layer width (below).
+
 ## Presets
 
-Every effect has a Load Preset button: it opens MillSaph's preset window
-(`millsaph_preset_browser`, next to the plugin: thumbnails, search, tags) and applies the
-preset picked there (every parameter back to its default, then the preset's; `src/common/preset.c`).
+The effects with presets (a folder in `presets/`: BandPass, EdgeAwareBlur, Distort, Mosaic,
+Glow, EdgeBlur, RackDefocus, Glint, Glare, LensFlare, JpegDamage, PixelSort, FlickerMatch,
+FlickerMatchColor, Flicker, TVDamage; MsEffect.presets) have a Load Preset button: it opens
+MillSaph's preset window (`millsaph_preset_browser`, next to the plugin: thumbnails, search,
+tags) and applies the preset picked there (every parameter back to its default, then the
+preset's; `src/common/preset.c`).
 The presets are files, `presets/<effect>/*.json` (`{"name", "tags", "params"}`), copied into
 the bundle's `Contents/Resources/presets/` with a thumbnail each, rendered at build time by
 `millsaph_thumbnails` (`tools/presets/thumbnails.cpp`) on MillSaph's own test picture.
