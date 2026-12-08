@@ -260,64 +260,26 @@ class DistortBlur : public Generator<DistortBlur> {
         const Reader reader{Func(source), width, height, width - 1, height - 1, wrap_x,  wrap_y,
                             lo_x,         hi_x,  lo_y,   hi_y,      Expr(0),    Expr(1), Expr(1)};
 
-        // The segment, along its major axis (first sample, step +-1, count, weights' bounds,
-        // total weight) and its minor (point at the first sample, per sample).
+        // The segment (the mask scales the shift).
         Func line("line");
         {
-            // (the mask scales the shift)
             Expr m = select(has_mask == 0, 1.0f, mask_value(x, y));
             Expr vx = m * shift(x, y, 0), vy = m * shift(x, y, 1);
-            Expr hx = blur * vx, hy = blur * vy, cx = warp * vx, cy = warp * vy;
-            // Reflect: the start brought inside (the end follows).
-            Expr fx = cast<float>(x), fy = cast<float>(y);
-            Expr start_x = select(wrap_x == 2, mirror(fx + cx - hx, lo_x, hi_x) - fx, cx - hx);
-            Expr start_y = select(wrap_y == 2, mirror(fy + cy - hy, lo_y, hi_y) - fy, cy - hy);
-            cx = start_x + hx;
-            cy = start_y + hy;
-            Expr along_x = abs(hx) >= abs(hy);
-            Expr s0 = select(along_x, cx - hx, cy - hy), s1 = select(along_x, cx + hx, cy + hy);
-            Expr m0 = select(along_x, cy - hy, cx - hx), m1 = select(along_x, cy + hy, cx + hx);
-            // Subpixel.
-            Expr lo = min(s0, s1) - 0.5f, hi = max(s0, s1) + 0.5f;
-            Expr first_s = floor(lo + 0.5f);
-            Expr slope = select(s1 != s0, (m1 - m0) / (s1 - s0), 0.0f);
-            // Not.
-            Expr a = floor(s0 + 0.5f), b = floor(s1 + 0.5f);
-            Expr n = abs(b - a) + 1.0f;
-            Expr sub = subpixel != 0;
-            line(x, y) = {select(sub, first_s, a),
-                          select(sub || b >= a, 1.0f, -1.0f),
-                          select(sub, floor(hi + 0.5f) - first_s + 1.0f, n),
-                          lo,
-                          hi,
-                          select(sub, hi - lo, n),
-                          select(sub, m0 + (first_s - s0) * slope, m0),
-                          select(sub, slope, (m1 - m0) / n),
-                          select(along_x, 1.0f, 0.0f)};
+            line(x, y) = segment(cast<float>(x), cast<float>(y), warp * vx, warp * vy, blur * vx,
+                                 blur * vy, subpixel, reader);
         }
 
         // (only the pixel's samples: the rest skipped)
         RDom r(0, samples, "r");
         Func sum("sum");
-        Expr first = line(x, y)[0], step = line(x, y)[1], count = line(x, y)[2];
-        r.where(cast<float>(r) < count);
-        Expr lo = line(x, y)[3], hi = line(x, y)[4];
-        Expr minor0 = line(x, y)[6], minor_step = line(x, y)[7];
-        Expr along_x = line(x, y)[8] != 0.0f;
-        Expr j = cast<float>(r);
-        Expr major = first + step * j;
-        Expr minor = minor0 + minor_step * j;
-        Expr weight = select(
-            subpixel != 0, clamp(min(hi, major + 0.5f) - max(lo, major - 0.5f), 0.0f, 1.0f), 1.0f);
-        minor = select(subpixel != 0, minor, floor(minor + 0.5f));
-        Expr dx = select(along_x, major, minor), dy = select(along_x, minor, major);
-        Expr sx = cast<float>(x) + dx, sy = cast<float>(y) + dy;
-        Wrapped wx = wrap(sx, lo_x, hi_x, wrap_x), wy = wrap(sy, lo_y, hi_y, wrap_y);
-        Expr rx = select(wrap_x == 2, reflect_pixels(sx, lo_x, hi_x), wx.s);
-        Expr ry = select(wrap_y == 2, reflect_pixels(sy, lo_y, hi_y), wy.s);
-        Expr value = select(wx.inside && wy.inside, reader.level(0, 0, rx, ry, c), 0.0f);
+        std::vector<Expr> at;
+        for (int k = 0; k < 9; ++k)
+            at.push_back(line(x, y)[k]);
+        r.where(cast<float>(r) < at[2]);
         sum(x, y, c) = 0.0f;
-        sum(x, y, c) += weight * value;
+        Expr j = cast<float>(r);
+        sum(x, y, c) += segment_weight(at, j, subpixel) *
+                        segment_read(at, j, cast<float>(x), cast<float>(y), c, subpixel, reader);
 
         output(x, y, c) = sum(x, y, c) / line(x, y)[5];
 

@@ -150,3 +150,7 @@ WarpDrops
 WarpDrops !Centers
 WarpDrops amplitude=2 frequency=13 rel_height=2 rotate_rel_h=30 threshold_cntrs=0.3 max_centers=5 phase_start=0.25 phase_speed=0.7 inner_radius=0.05 z_dist=1.5 wrap_x=1 filter=0
 WarpDrops max_centers=100 outer_radius=0.6 outer_softness=0.1 invert_mask=1 --half --pad 3
+Shake
+Shake !Mask motion_blur=1 x_wave_amp=0.05 z_wave_amp=0.03 tilt_rand_amp=8 wrap_x=1 wrap_y=0 --time 7
+Shake Style=1 stillness=0.3 RGB_randomness=1 red_phase=0.03 apply_mask=1 crop_left=0.05 --time 12
+Shake Style=2 drift=0.8 center_bias=0.4 motion_blur=1 mo_blur_length=2 seed=1.5 --half --pad 3 --time 5

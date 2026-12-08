@@ -79,7 +79,7 @@ EFFECTS = {
     "WarpWaves2": ("Distort.S_WarpWaves2_v1", "WarpWaves2_v1"),
     "DistortBlur": ("Distort.S_DistortBlur_v1", "DistortBlur_v1"),
     "WarpDrops": ("Distort.S_WarpDrops_v1", "WarpDrops_v1"),
-    "Shake": ("Distort.S_Shake_v1", None),
+    "Shake": ("Distort.S_Shake_v1", "Shake_v1"),
 }
 # MillSaph's input for each of the reference node's, where they differ (None: MillSaph has
 # none; that input of a job is left out on MillSaph's node).

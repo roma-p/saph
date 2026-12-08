@@ -169,3 +169,5 @@ WarpPuff | MS_WarpPuff |
 WarpWaves2 | MS_WarpWaves2 |
 DistortBlur | MS_DistortBlur |
 WarpDrops | MS_WarpDrops |
+Shake | MS_Shake |
+Shake blur | MS_Shake | motion_blur=1

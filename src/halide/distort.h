@@ -148,4 +148,68 @@ struct Reader {
     }
 };
 
+// A segment of Source positions to average (MS_DistortBlur's blur, MS_Shake's motion blur):
+// from (fx, fy) + (cx, cy) - (hx, hy) to + (hx, hy), Reflect bringing its start inside (the
+// end follows). Along its major axis: the first sample, the step (+-1), the count, the
+// weights' bounds and their total; along its minor: the offset at the first sample and per
+// sample; then 1 along x, 0 along y. Subpixel: unit samples weighted by their overlap with the
+// segment widened by half a pixel, the minor axis read between pixels; else the pixels from
+// the rounded start to the rounded end, each weighing 1.
+inline Tuple segment(Expr fx, Expr fy, Expr cx, Expr cy, Expr hx, Expr hy, Expr subpixel,
+                     const Reader &reader) {
+    Expr start_x =
+        select(reader.wrap_x == 2, mirror(fx + cx - hx, reader.lo_x, reader.hi_x) - fx, cx - hx);
+    Expr start_y =
+        select(reader.wrap_y == 2, mirror(fy + cy - hy, reader.lo_y, reader.hi_y) - fy, cy - hy);
+    cx = start_x + hx;
+    cy = start_y + hy;
+    Expr along_x = abs(hx) >= abs(hy);
+    Expr s0 = select(along_x, cx - hx, cy - hy), s1 = select(along_x, cx + hx, cy + hy);
+    Expr m0 = select(along_x, cy - hy, cx - hx), m1 = select(along_x, cy + hy, cx + hx);
+    // Subpixel.
+    Expr lo = min(s0, s1) - 0.5f, hi = max(s0, s1) + 0.5f;
+    Expr first_s = floor(lo + 0.5f);
+    Expr slope = select(s1 != s0, (m1 - m0) / (s1 - s0), 0.0f);
+    // Not.
+    Expr a = floor(s0 + 0.5f), b = floor(s1 + 0.5f);
+    Expr n = abs(b - a) + 1.0f;
+    Expr sub = subpixel != 0;
+    return {select(sub, first_s, a),
+            select(sub || b >= a, 1.0f, -1.0f),
+            select(sub, floor(hi + 0.5f) - first_s + 1.0f, n),
+            lo,
+            hi,
+            select(sub, hi - lo, n),
+            select(sub, m0 + (first_s - s0) * slope, m0),
+            select(sub, slope, (m1 - m0) / n),
+            select(along_x, 1.0f, 0.0f)};
+}
+
+// Sample j of segment `line` (its values at the pixel, as `segment` gives them): its weight.
+inline Expr segment_weight(const std::vector<Expr> &line, Expr j, Expr subpixel) {
+    Expr major = line[0] + line[1] * j;
+    return select(subpixel != 0,
+                  clamp(min(line[4], major + 0.5f) - max(line[3], major - 0.5f), 0.0f, 1.0f), 1.0f);
+}
+
+// The same: the Source there for pixel (fx, fy), channel c (0 where nothing can be read);
+// Reflect mirrors about the pixels' edges (reflect_pixels), or with `centres` as `wrap` does.
+inline Expr segment_read(const std::vector<Expr> &line, Expr j, Expr fx, Expr fy, Expr c,
+                         Expr subpixel, const Reader &reader,
+                         Expr centres = Internal::const_false()) {
+    Expr major = line[0] + line[1] * j;
+    Expr minor = line[6] + line[7] * j;
+    Expr along_x = line[8] != 0.0f;
+    minor = select(subpixel != 0, minor, floor(minor + 0.5f));
+    Expr dx = select(along_x, major, minor), dy = select(along_x, minor, major);
+    Expr sx = fx + dx, sy = fy + dy;
+    Wrapped wx = wrap(sx, reader.lo_x, reader.hi_x, reader.wrap_x);
+    Wrapped wy = wrap(sy, reader.lo_y, reader.hi_y, reader.wrap_y);
+    Expr rx =
+        select(reader.wrap_x == 2 && !centres, reflect_pixels(sx, reader.lo_x, reader.hi_x), wx.s);
+    Expr ry =
+        select(reader.wrap_y == 2 && !centres, reflect_pixels(sy, reader.lo_y, reader.hi_y), wy.s);
+    return select(wx.inside && wy.inside, reader.level(0, 0, rx, ry, c), 0.0f);
+}
+
 } // namespace ms_distort

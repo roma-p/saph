@@ -76,4 +76,6 @@ WarpPuff             WarpPuff !Mask
 WarpWaves2           WarpWaves2 !Mask
 DistortBlur          DistortBlur !Mask
 WarpDrops            WarpDrops !Mask
+Shake                Shake !Mask
+ShakeBlur            Shake !Mask motion_blur=1
 CASES

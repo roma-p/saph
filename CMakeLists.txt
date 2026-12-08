@@ -225,6 +225,9 @@ foreach(name drops_weights drops_centres)
   ms_kernel(${name} GENERATOR ms_${name} CPU GPU)
 endforeach()
 ms_kernel(drops_label_round GENERATOR ms_glare_label_round PARAMS neighbours=4 CPU GPU)
+# MS_Shake: the moves at this frame, then the Source read there.
+ms_kernel(shake_moves GENERATOR ms_shake_moves CPU GPU)
+ms_kernel(shake_warp GENERATOR ms_shake_warp CPU GPU)
 # MS_SoftFocus.
 ms_kernel(softfocus GENERATOR ms_softfocus CPU GPU)
 # MS_TVDamage: the reception, the orthicon's bright parts, the screen, the picture's end.

@@ -3,6 +3,9 @@
 //   uniform   0..1 from a hash (its 24 high bits), symmetric: -1..1
 //   perlin3   gradient noise in 3D (x, y and time, or an angle), about -0.9..0.9, sd 0.28
 //   fbm       octaves of perlin3, each twice the frequency and `persistence` x the amplitude
+//   time_noise  noise over time: two value noises summed, sd 0.315 (the reference's random
+//             motions over time: band-limited, correlation 0.88 / 0.6 / 0.3 / 0 at 0.21 / 0.42 /
+//             0.62 / 1 of their time unit; TIME_LATTICE lattice points per unit)
 // The same on the CPU and the GPU (32-bit integer hashing, float maths).
 
 #pragma once
@@ -62,6 +65,30 @@ inline Expr fbm(Expr x, Expr y, Expr z, Expr octaves, Expr persistence, int max_
     Expr f = cast<float>(1 << k), kf = cast<float>(k);
     Expr amplitude = select(k == 0, 1.0f, pow(persistence, kf)); // (0^0: 1)
     return sum(amplitude * perlin3(x * f + 17.3f * kf, y * f + 5.1f * kf, z));
+}
+
+// A value noise between lattice points `cell` and `cell + 1`, `u` (0..1) past the first:
+// uniform -1..1 on the lattice, smoothstep between.
+inline Expr value_noise(Expr cell, Expr u, Expr salt, Expr seed) {
+    Expr a = symmetric(hash3(cell, salt, seed));
+    Expr b = symmetric(hash3(cell + 1, salt, seed));
+    return a + (b - a) * (u * u * (3.0f - 2.0f * u));
+}
+
+// time_noise's lattice points per unit of time.
+const double TIME_LATTICE = 4.0 / 3.0;
+
+// The noise over time at lattice `cell` and `u` past it (salts 2 salt and 2 salt + 1): two
+// value noises (sd 0.497 x sqrt 2) scaled to sd 0.315, about -0.7..0.7.
+inline Expr time_noise(Expr cell, Expr u, Expr salt, Expr seed) {
+    return 0.448f *
+           (value_noise(cell, u, 2 * salt, seed) + value_noise(cell, u, 2 * salt + 1, seed));
+}
+
+// The same at time `t` (its units; float: fine for some 10^6 lattice points).
+inline Expr time_noise_at(Expr t, Expr salt, Expr seed) {
+    Expr a = t * float(TIME_LATTICE), f = floor(a);
+    return time_noise(cast<int>(f), a - f, salt, seed);
 }
 
 } // namespace ms_noise
