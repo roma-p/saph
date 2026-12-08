@@ -1,10 +1,14 @@
 # A right-click menu in Batch for the tools beside this file, so they need no Python console.
-# Copy this file into a folder Flame reads hooks from:
+# ./install.sh puts this file, and the scripts it runs, in a folder Flame reads hooks from
+# (/opt/Autodesk/shared/python/, with its scripts in millsaph/ beside it). Then restart Flame,
+# or Flame > Python > Reload Python Hooks, and right-click in the Batch schematic: MillSaph > ...
+# Remove the file to remove the menu.
 #
-#   cp tools/flame/millsaph_batch_hook.py /opt/Autodesk/shared/python/
+# While working on them, do not install anything: start Flame with
 #
-# then restart Flame (or Flame > Python > Reload Python Hooks). Right-click in the Batch
-# schematic: MillSaph > ... . Remove the file to remove the menu.
+#   DL_PYTHON_HOOK_PATH=<MillSaph>/tools/flame MILLSAPH_FLAME_DEV=1 <flame>
+#
+# and Flame reads the hook where it is written, every entry showing.
 #
 # The scripts are found through MILLSAPH_FLAME_TOOLS (a folder), else TOOLS below. What each
 # one does, and what it writes, is in its own header: convert_batch.py, convert_setup.py,
@@ -19,9 +23,20 @@ import traceback
 TOOLS = "/Users/romainpelle/projects/ftest/MillSaph/tools/flame"
 
 
+def _folder():
+    """Where the scripts are: asked for, then beside this file (installed), then the repository."""
+    asked = os.environ.get("MILLSAPH_FLAME_TOOLS")
+    here = os.path.dirname(os.path.abspath(__file__))
+    for folder in (asked, os.path.join(here, "millsaph"), here, TOOLS):
+        if folder and os.path.exists(os.path.join(os.path.expanduser(folder),
+                                                  "convert_batch.py")):
+            return os.path.expanduser(folder)
+    return os.path.expanduser(asked or TOOLS)
+
+
 def _run(script, variable, mode):
     """A tool in its own globals, as the two lines of its header do in the console."""
-    folder = os.path.expanduser(os.environ.get("MILLSAPH_FLAME_TOOLS", TOOLS))
+    folder = _folder()
     path = os.path.join(folder, script)
     try:
         source = open(path).read()

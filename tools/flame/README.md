@@ -9,7 +9,7 @@ too). These tools read that, and write nodes of ours in place of another vendor'
 
 | | |
 |---|---|
-| **In Flame** | right-click in the Batch schematic: MillSaph > **Convert this Batch Group**. It saves the setup, converts a copy, and loads the result in a Batch Group of its own, leaving the one you were in alone. The menu comes from `millsaph_batch_hook.py`, to copy into a folder Flame reads hooks from (`/opt/Autodesk/shared/python/`). |
+| **In Flame** | right-click in the Batch schematic: MillSaph > **Convert this Batch Group**. It saves the setup, converts a copy, and loads the result in a Batch Group of its own, leaving the one you were in alone. The menu comes from `millsaph_batch_hook.py`, which `./install.sh` puts in `/opt/Autodesk/shared/python/` where Flame is installed, with the scripts it runs in `millsaph/` beside it. |
 | **In a terminal** | `python3 tools/flame/convert_setup.py <setup.batch\|folder> [--write <folder>]`. Without `--write` it only reports. Given a folder it does every setup under it, a restored project at a time, and ends with one report. Flame is not needed, nor a licence. |
 
 The Flame side only calls the terminal side: all of the conversion is in `convert_setup.py`.
@@ -28,6 +28,11 @@ colourspace): only the plugin and its parameters change. Nothing is ever convert
 Not converted, and reported instead: a node whose effect we have no equivalent of (left as it
 is), their preset menus that are text on our side (the Glare style, the Lens Flare lens: left at
 our default), and any setting of theirs we have no control for **that the artist had changed**.
+
+While working on these, install nothing: start Flame with
+`DL_PYTHON_HOOK_PATH=<MillSaph>/tools/flame MILLSAPH_FLAME_DEV=1`, and it reads the hook where it
+is written, every entry showing. Flame runs on macOS and Linux only, so none of this applies to
+Windows, where our plugin serves hosts that have no Flame hooks.
 
 ## The files
 
