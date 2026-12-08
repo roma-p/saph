@@ -122,6 +122,21 @@ def our_menus():
     return out
 
 
+def save_templates(folder, out):
+    """Our side of a describe pass, named by effect: what a conversion rebuilds nodes from."""
+    import shutil
+    os.makedirs(out, exist_ok=True)
+    kept = 0
+    for name in sorted(os.listdir(folder)):
+        m = re.match(r"T\d+_(%s.+)\.(openfx_node|params\.xml)$" % OURS, name)
+        if not m:
+            continue
+        shutil.copyfile(os.path.join(folder, name),
+                        os.path.join(out, "%s.%s" % (m.group(1), m.group(2))))
+        kept += 1
+    return kept
+
+
 def dropped(name):
     for pattern, why in DROP:
         if re.search(pattern, name):
@@ -217,7 +232,8 @@ def effect_mapping(effect, theirs, ours, knobs, menus):
         else:
             why = dropped(name)
             item["only_theirs"][name] = {"type": their["type"], "label": their["label"],
-                                         "drop": why, "scales": knobs.get(name, {}).get("scales")}
+                                         "drop": why, "default": their["value"],
+                                         "scales": knobs.get(name, {}).get("scales")}
     item["menus"] = effect_menus(ours, theirs, menus or {}, knobs)
     return item
 
@@ -228,6 +244,10 @@ def main(argv):
     ap.add_argument("--json", default=os.path.join(HOME, "mapping.json"))
     ap.add_argument("--folder", help="a describe pass folder (default: the newest)")
     ap.add_argument("--effect", nargs="*", help="only these effects")
+    ap.add_argument("--save-templates", metavar="DIR",
+                    help="also copy our side of the pass there, as the templates "
+                         "convert_setup.py rebuilds nodes from (MS_<Effect>.openfx_node and "
+                         ".params.xml, the pass's node numbers dropped)")
     args = ap.parse_args(argv)
 
     desc, fmt = describe()
@@ -248,6 +268,9 @@ def main(argv):
         table["effects"][effect] = effect_mapping(effect, sides["S"], sides["MS"], knobs, menus)
     with open(args.json, "w") as f:
         json.dump(table, f, indent=1, sort_keys=True)
+    if args.save_templates:
+        kept = save_templates(folder, args.save_templates)
+        say("templates: %d files -> %s" % (kept, args.save_templates))
 
     say("")
     say("%-20s %7s %7s %7s %7s %6s" % ("effect", "matched", "drop", "theirs?", "ours?", "menus"))

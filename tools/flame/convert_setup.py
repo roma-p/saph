@@ -41,6 +41,13 @@ import shutil
 import sys
 
 HOME = os.path.expanduser("~/millsaph_flame")
+HERE = os.path.dirname(os.path.abspath(__file__))
+# what a conversion needs, versioned beside this file: the table (tools/flame/mapping.py) and
+# our nodes as Flame itself wrote them, which every node is rebuilt from. Both are remade by
+# `mapping.py --json tools/flame/mapping.json --save-templates tools/flame/templates` after a
+# describe pass in Flame, which is also how a change to our parameters shows up: as their diff.
+TABLE = os.path.join(HERE, "mapping.json")
+TEMPLATES = os.path.join(HERE, "templates")
 OUR_ID = "com.xiaoluo.millsaph."
 OUR_LABEL, THEIR_LABEL = "MS_", "S_"
 
@@ -79,30 +86,37 @@ class Report:
 
 
 def load_mapping(path=None):
-    with open(path or os.path.join(HOME, "mapping.json")) as f:
-        return json.load(f)
+    for candidate in (path, TABLE, os.path.join(HOME, "mapping.json")):
+        if candidate and os.path.exists(candidate):
+            with open(candidate) as f:
+                return json.load(f)
+    sys.exit("no table: make one with tools/flame/mapping.py")
 
 
-def newest_pass(folder=None):
-    if folder:
-        return folder
+def template_folder(folder=None):
+    """Where our nodes as Flame wrote them are: beside this file, or a describe pass."""
+    for candidate in (folder, TEMPLATES):
+        if candidate and os.path.isdir(candidate):
+            return candidate
     folders = sorted(glob.glob(os.path.join(HOME, "test_batch", "millsaph_describe_all_*_batch")))
     if not folders:
-        sys.exit("no describe pass in %s/test_batch: run it in Flame first" % HOME)
+        sys.exit("no templates in %s and no describe pass in %s/test_batch" % (TEMPLATES, HOME))
     return folders[-1]
 
 
 def templates(folder):
-    """{effect: {"S": {"node": text, "params": text}, "MS": {...}}} from a describe pass."""
+    """{effect: {"node": text, "params": text}} of our plugins: the files this folder holds,
+    named MS_<Effect>.<kind> beside this file, or T<nn>_MS_<Effect>.<kind> in a describe pass
+    (where their own nodes sit too, and are not needed: their defaults are in the table)."""
     out = {}
     for name in sorted(os.listdir(folder)):
-        m = re.match(r"T\d+_(MS|S)_(.+)\.(openfx_node|params\.xml)$", name)
+        m = re.match(r"(?:T\d+_)?%s(.+)\.(openfx_node|params\.xml)$" % OUR_LABEL, name)
         if not m:
             continue
         with open(os.path.join(folder, name)) as f:
             text = f.read()
-        side = out.setdefault(m.group(2), {}).setdefault(m.group(1), {})
-        side["node" if m.group(3) == "openfx_node" else "params"] = text
+        side = out.setdefault(m.group(1), {})
+        side["node" if m.group(2) == "openfx_node" else "params"] = text
     return out
 
 
@@ -137,15 +151,14 @@ def rename_channels(body, node, effect, our_param):
 def convert_params(effect, node, their_text, our_text, table, report):
     """Our template's params.xml with their values in it."""
     theirs, ours = parameters(their_text), parameters(our_text)
-    their_defaults = table.get("_their_defaults", {})
     matched = table["matched"]
     out = our_text
     for name, their in sorted(theirs.items()):
         entry = matched.get(name)
         if entry is None:
             drop = table["only_theirs"].get(name, {})
-            if not drop.get("drop") and value_of(their["body"]) not in (
-                    None, value_of(their_defaults.get(name, {}).get("body", ""))):
+            if not drop.get("drop") and value_of(their["body"]) not in (None,
+                                                                         drop.get("default")):
                 report.warn("%s = %s: no control of ours" % (their["label"],
                                                              value_of(their["body"])),
                             "%s %s" % (effect, their["label"]))
@@ -236,7 +249,7 @@ def convert_setup(batch, out_folder, mapping, pass_folder, report, write):
         label = label.group(1).strip() if label else ""
         effect = label[len(THEIR_LABEL):] if label.startswith(THEIR_LABEL) else None
         table = mapping["effects"].get(effect or "")
-        if not table or effect not in temps or "MS" not in temps[effect]:
+        if not table or effect not in temps or "params" not in temps[effect]:
             report.say("  %-24s %-22s left as it is" % (name, label or "?"), "left",
                        quiet=True)
             if effect:
@@ -244,12 +257,10 @@ def convert_setup(batch, out_folder, mapping, pass_folder, report, write):
             continue
         report.say("  %-24s %-22s -> %s%s" % (name, label, OUR_LABEL, effect), "converted",
                    quiet=True)
-        new_node = convert_node_file(their_node, temps[effect]["MS"]["node"])
+        new_node = convert_node_file(their_node, temps[effect]["node"])
         with open(params_file) as f:
             their_params = f.read()
-        table = dict(table)
-        table["_their_defaults"] = parameters(temps[effect]["S"]["params"])
-        new_params = convert_params(effect, name, their_params, temps[effect]["MS"]["params"],
+        new_params = convert_params(effect, name, their_params, temps[effect]["params"],
                                     table, report)
         if write:
             with open(os.path.join(work_dir, name + ".openfx_node"), "w") as f:
@@ -282,15 +293,15 @@ def main(argv):
     ap.add_argument("--write", help="a folder to write the converted copy in")
     ap.add_argument("--force", action="store_true", help="write even if the folder exists")
     ap.add_argument("--mapping")
-    ap.add_argument("--pass", dest="pass_folder", help="a describe pass (default: the newest)")
+    ap.add_argument("--templates", help="another folder of our nodes (default: %s)" % TEMPLATES)
     args = ap.parse_args(argv)
 
     mapping = load_mapping(args.mapping)
-    pass_folder = newest_pass(args.pass_folder)
+    pass_folder = template_folder(args.templates)
     target = os.path.abspath(args.batch)
     setups = find_setups(target) if os.path.isdir(target) else [target]
     report = Report(verbose=len(setups) == 1)
-    report.say("table %s, templates %s" % (args.mapping or "mapping.json",
+    report.say("table %s, templates %s" % (os.path.basename(args.mapping or TABLE),
                                            os.path.basename(pass_folder)))
     if args.write:
         if os.path.exists(args.write) and not args.force:
