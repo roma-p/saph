@@ -240,10 +240,7 @@ static Job settings(const MsRender *r, int res, int w2, int h2) {
     const double size = fmax(v[SIZE], 0.0) / res, frame = r->frame_width / res;
     j.cap = (float)(size * size / 100.0);
     j.norm = (float)fmax(frame * frame / 10000.0, 1e-6);
-    // Enough rounds for the regions' labels to settle (each round follows the labels twice).
-    j.rounds = 4;
-    for (int n = w2 > h2 ? w2 : h2; n > 1; n /= 2)
-        j.rounds += 2;
+    j.rounds = ms_regions_rounds(w2, h2);
     return j;
 }
 

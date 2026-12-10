@@ -119,6 +119,7 @@ LensFlare occluded | MS_LensFlare | same
 LensFlare atmosphere | MS_LensFlare | atmosphere_amp=1 atmosphere_detail=1
 LensFlare glow | MS_LensFlare | same diffraction_glow=1 glow_width=0.2
 LensFlare half | MS_LensFlare | half
+LensFlare any | MS_LensFlare | profile=lensflare_any
 JpegDamage | MS_JpegDamage |
 JpegDamage q0.5 freq | MS_JpegDamage | quality=0.5 x_freq_scale=3 high_freq_scale=0
 JpegDamage mask | MS_JpegDamage | same blur_mask=0.005
@@ -144,3 +145,29 @@ TVDamage orthicon | MS_TVDamage | orthicon=1 fast_forward_amount=1
 TVDamage fish off | MS_TVDamage | fish_eye=1 turn_off=0.2 downsample=0
 TVDamage mask | MS_TVDamage | same
 TVDamage half | MS_TVDamage | half
+SoftFocus | MS_SoftFocus |
+SoftFocus wide | MS_SoftFocus | soft_width=0.2
+SoftFocus half | MS_SoftFocus | half
+Emboss | MS_Emboss |
+Emboss smooth | MS_Emboss | bumps_smooth=0.05
+EmbossShiny | MS_EmbossShiny |
+EmbossShiny bumps mask | MS_EmbossShiny | same
+EmbossDistort | MS_EmbossDistort |
+EmbossDistort nofilter | MS_EmbossDistort | filter=0
+EmbossGlass | MS_EmbossGlass |
+EmbossGlass 20 steps | MS_EmbossGlass | steps=20
+TextureNoiseEmboss | MS_TextureNoiseEmboss |
+TextureNoiseEmboss fine | MS_TextureNoiseEmboss | frequency=20 octaves=10
+KaleidoPolar | MS_KaleidoPolar |
+KaleidoRadial | MS_KaleidoRadial |
+KaleidoRadial nofilter | MS_KaleidoRadial | filter=0
+Kaleido | MS_Kaleido |
+Kaleido oct | MS_Kaleido | Pattern=3
+WarpPolar | MS_WarpPolar |
+WarpFishEye | MS_WarpFishEye |
+WarpPuff | MS_WarpPuff |
+WarpWaves2 | MS_WarpWaves2 |
+DistortBlur | MS_DistortBlur |
+WarpDrops | MS_WarpDrops |
+Shake | MS_Shake |
+Shake blur | MS_Shake | motion_blur=1

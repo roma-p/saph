@@ -20,17 +20,46 @@ enum {
     GLARE_STOPS = 1,   // colour stops along the radius (spot, ring, blob, polar_flare, fancy_spot)
     GLARE_RAYS = 2,    // ray lines through the centre
     GLARE_IMAGE = 3,   // Lens Flare's texture: its image alone (GLARE_TEX_*)
+    GLARE_KINDS = 4,
+};
+
+// Lens Flare's draw: each list (GLARE_DRAW_*) in parts, one per kind (GLARE_KIND: 0 to
+// GLARE_KINDS - 1), then the kinds drawn with less work, the rows' options allowing
+// (ms_lensflare.c row_part):
+enum {
+    // stops without shift_edge, stretch_distort, limacon, radius waves, waves, or a sector short
+    // of a whole turn or soft: none of those computed (a radius noise that only shrinks them,
+    // kept)
+    GLARE_PART_BARE_STOPS = GLARE_KINDS,
+    GLARE_PART_SECTOR_STOPS, // the same with their sector
+    GLARE_PART_BARE_RAYS,    // rays in Lens Flare's turned frame without shift_edge
+    GLARE_PARTS,             // a list's parts
 };
 
 // Lens Flare: how a row is drawn (ms_lensflare_draw sums each list apart: the shadow costs
-// another element's value, the noises and images their own work).
+// another element's value, the noises and images their own work), each list in parts
+// (GLARE_PART_*): plain or special, without a shadow or masked by bare stops; any other row
+// (a shadow of another kind, a part no list has: glare_part_drawn) in GLARE_DRAW_ANY's part 0,
+// which draws any row. (Each part is code the GPU's driver compiles at the first render: those
+// no lens of the presets uses are left to GLARE_DRAW_ANY.)
 enum {
     GLARE_DRAW_PLAIN = 0,
-    GLARE_DRAW_SHADOWED = 1,         // masked by its shadow
-    GLARE_DRAW_SPECIAL = 2,          // with noises or an image
-    GLARE_DRAW_SPECIAL_SHADOWED = 3, // both
-    GLARE_DRAW_LISTS = 4,
+    GLARE_DRAW_BARE_SHADOWED = 1, // masked by its shadow, bare stops (GLARE_PART_BARE_STOPS)
+    GLARE_DRAW_SPECIAL = 2,       // with noises or an image
+    GLARE_DRAW_SPECIAL_BARE_SHADOWED = 3, // both
+    GLARE_DRAW_ANY = 4,                   // any row, in its part 0
+    GLARE_DRAW_LISTS = 5,
 };
+
+// Whether list `list` (GLARE_DRAW_*) has part `part` (GLARE_PART_*): the lists but
+// GLARE_DRAW_ANY each kind's part but the rays' (in Lens Flare's turned frame, without
+// shift_edge: GLARE_PART_BARE_RAYS) and the images' (special lists only).
+static inline int glare_part_drawn(int list, int part) {
+    if (list == GLARE_DRAW_ANY)
+        return part == 0;
+    return part != GLARE_RAYS && (part != GLARE_IMAGE || list == GLARE_DRAW_SPECIAL ||
+                                  list == GLARE_DRAW_SPECIAL_BARE_SHADOWED);
+}
 
 // Lens Flare's generated textures (an element's "image": {"generate": ...}).
 enum {

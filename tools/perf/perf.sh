@@ -61,4 +61,21 @@ FlickerMatchColor    FlickerMatchColor
 Flicker              Flicker
 TVDamage             TVDamage !Mask
 TVDamage_Orthicon    TVDamage !Mask orthicon=1
+SoftFocus            SoftFocus !Mask
+Emboss               Emboss !Mask
+EmbossShiny          EmbossShiny !Mask
+EmbossDistort        EmbossDistort !Mask
+EmbossGlass          EmbossGlass !Mask
+TextureNoiseEmboss   TextureNoiseEmboss !Mask
+KaleidoPolar         KaleidoPolar !Mask
+KaleidoRadial        KaleidoRadial !Mask
+Kaleido              Kaleido !Mask
+WarpPolar            WarpPolar !Mask
+WarpFishEye          WarpFishEye !Mask
+WarpPuff             WarpPuff !Mask
+WarpWaves2           WarpWaves2 !Mask
+DistortBlur          DistortBlur !Mask
+WarpDrops            WarpDrops !Mask
+Shake                Shake !Mask
+ShakeBlur            Shake !Mask motion_blur=1
 CASES

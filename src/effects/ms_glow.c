@@ -255,6 +255,8 @@ static int identity(const double *v, const int *connected) {
 
 // An Atmosphere that moves: the result changes from frame to frame.
 static int varying(const double *v) { return v[ATMOSPHERE_AMP] > 0 && v[ATMOSPHERE_SPEED] != 0; }
+// What `varying` reads.
+static const char *const varying_params[] = {"atmosphere_amp", "atmosphere_speed", NULL};
 
 // The viewer: the Glow Width (white, 0.9 x Glow Width), the colours' widths, Width X and Y
 // (the arrows).
@@ -281,4 +283,5 @@ const MsEffect ms_glow_effect = {
     MS_OVERLAYS(overlay),
     .presets = "glow",
     .varying = varying,
+    .varying_params = varying_params,
 };

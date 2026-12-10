@@ -1,4 +1,7 @@
+# build.sh, tools/sanitize.sh and rez-build (package.py) build in build/; build-*/: older or
+# hand-made build folders
 build/
+build-*/
 # Downloaded or unzipped by cmake/deps.cmake; only Adobe's After Effects SDK zips are kept.
 third_party/*
 !third_party/AfterEffectsSDK_*.zip
@@ -6,6 +9,7 @@ third_party/*
 .DS_Store
 .vscode/
 .idea/
+.claude/
 build_log.txt
 millsaph_report_*.txt
 millsaph_perf.zip

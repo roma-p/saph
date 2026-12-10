@@ -32,6 +32,7 @@
 #include "effects/glare_style.h"
 #include "effects/input.h"
 #include "effects/pixels.h"
+#include "effects/profile.h"
 #include "engine/engine.h"
 #include "halide/lensflare_noise_layout.h"
 #include "lensflare_presets.h" // (generated from presets/lensflare)
@@ -148,7 +149,10 @@ static const MsParam params[] = {
               .hint = "The flare's elements, as JSON text: {\"elements\": [...]}, each a blob, "
                       "spot, ring, rays, polar_flare or fancy_spot at `center` along the axis "
                       "(1: the hotspot, 0: the pivot).",
-              .def_text = ms_lensflare_default_lens},
+              .def_text = ms_lensflare_default_lens,
+              // up to some 400 KB: too long for the hosts' text fields (Flame stalled on each
+              // change with it shown); Edit Lens edits it
+              .hidden = 1},
     [SCALE_WIDTHS] = {.type = MS_PARAM_WIDTH,
                       .name = "scale_widths",
                       .label = "Scale Widths",
@@ -354,9 +358,11 @@ typedef struct {
     MsImage *source, *occluder, *rows, *noise_rows, *texels, *draws, *visible, *flare, *glowed,
         *output;
     int from, invert, count, noise_count, blur, combine, tint;
-    int sizes[GLARE_DRAW_LISTS]; // the rows drawn, by how (GLARE_DRAW_*): list k's size
-    float spot[3];               // the occlusion's disc: its centre, its radius (pixels)
-    int square;                  // the half side of the square of pixels it may cover
+    int lines; // the most lines of the rays rows (ms_lensflare_draw's loop over them)
+    // the rows drawn in each part (row_part): list l's part p, l x GLARE_PARTS + p
+    int parts[GLARE_DRAW_LISTS * GLARE_PARTS];
+    float spot[3];  // the occlusion's disc: its centre, its radius (pixels)
+    int square;     // the half side of the square of pixels it may cover
     int origin[4];  // the first pixel of the part of the occluder it reads, the image's size
     float shown[4]; // the occlusion's result: how much shows, the hotspot's shift (x, y), 1
     float gain[3], hue, saturation, blur_frac, bg, affect_alpha;
@@ -393,18 +399,44 @@ static int run_occlusion(MsApi api, void *user) {
 // The elements drawn, the Diffraction Glow, the finish; on `api`.
 static int run(MsApi api, void *user) {
     const Job *j = user;
-    int status = MS_KERNEL(
-        MS_K_LENSFLARE_DRAW, api, MS_IMAGE("rows", j->rows), MS_IMAGE("noise_rows", j->noise_rows),
-        MS_INT("plain", j->sizes[0]), MS_INT("shadowed", j->sizes[1]),
-        MS_INT("special", j->sizes[2]), MS_INT("special_shadowed", j->sizes[3]),
-        MS_IMAGE("texels", j->texels), MS_IMAGE("noise_draws", j->draws),
-        MS_IMAGE("visible", j->visible), MS_INT("count", j->count > 0 ? j->count : 1),
-        MS_INT("samples", profile_samples(j->count)), MS_FLOAT("amp", j->atmosphere.amp),
-        MS_FLOAT("freq", j->atmosphere.freq), MS_FLOAT("persistence", j->atmosphere.persistence),
-        MS_FLOAT("z", j->atmosphere.z), MS_INT("octaves", j->atmosphere.octaves),
-        MS_FLOAT("occluded_bright", j->occluded_bright),
-        MS_FLOAT("occluded_width", j->occluded_width), MS_FLOAT("tex_gamma", j->tex_gamma),
-        MS_FLOAT("tex_saturation", j->tex_saturation), MS_IMAGE("flare", j->flare));
+    enum { PARTS = GLARE_DRAW_LISTS * GLARE_PARTS };
+    MsArg args[18 + PARTS] = {MS_IMAGE("rows", j->rows),
+                              MS_IMAGE("noise_rows", j->noise_rows),
+                              MS_IMAGE("texels", j->texels),
+                              MS_IMAGE("noise_draws", j->draws),
+                              MS_IMAGE("visible", j->visible),
+                              MS_INT("count", j->count > 0 ? j->count : 1),
+                              MS_INT("samples", profile_samples(j->count)),
+                              MS_INT("lines", j->lines),
+                              MS_FLOAT("amp", j->atmosphere.amp),
+                              MS_FLOAT("freq", j->atmosphere.freq),
+                              MS_FLOAT("persistence", j->atmosphere.persistence),
+                              MS_FLOAT("z", j->atmosphere.z),
+                              MS_INT("octaves", j->atmosphere.octaves),
+                              MS_FLOAT("occluded_bright", j->occluded_bright),
+                              MS_FLOAT("occluded_width", j->occluded_width),
+                              MS_FLOAT("tex_gamma", j->tex_gamma),
+                              MS_FLOAT("tex_saturation", j->tex_saturation),
+                              MS_IMAGE("flare", j->flare)};
+    // (the parts' sizes: the kernel's parts_0, parts_1, ...; the profile's lensflare_any: all
+    // the rows drawn by GLARE_DRAW_ANY, from row 0, the others' parts empty)
+    int parts[PARTS];
+    memcpy(parts, j->parts, sizeof parts);
+    if (ms_profile(api)->lensflare_any) {
+        int drawn = 0;
+        for (int p = 0; p < PARTS; ++p) {
+            drawn += parts[p];
+            parts[p] = 0;
+        }
+        parts[GLARE_DRAW_ANY * GLARE_PARTS] = drawn;
+    }
+    char part_names[PARTS][12];
+    int count = 18;
+    for (int p = 0; p < PARTS; ++p) {
+        snprintf(part_names[p], sizeof part_names[p], "parts_%d", p);
+        args[count++] = MS_INT(part_names[p], parts[p]);
+    }
+    int status = ms_kernel(MS_K_LENSFLARE_DRAW, api, args, count);
     if (status == 0 && j->glowed)
         status =
             MS_KERNEL(MS_K_LENSFLARE_GLOW, api, MS_IMAGE("flare", j->flare),
@@ -417,8 +449,10 @@ static int run(MsApi api, void *user) {
                       MS_FLOAT("gain_b", j->glow_gain[2]), MS_IMAGE("output", j->glowed));
     if (status != 0)
         return status;
+    const int blurred = j->blur > 0 || j->blur_frac > 0.0f;
     return MS_KERNEL(
-        MS_K_LENSFLARE_FINISH, api, MS_IMAGE("flare", j->glowed ? j->glowed : j->flare),
+        blurred ? MS_K_LENSFLARE_FINISH : MS_K_LENSFLARE_FINISH_SHARP, api,
+        MS_IMAGE("flare", j->glowed ? j->glowed : j->flare),
         MS_IMAGE("source", j->source), MS_FLOAT("gain_r", j->gain[0]),
         MS_FLOAT("gain_g", j->gain[1]), MS_FLOAT("gain_b", j->gain[2]), MS_FLOAT("hue", j->hue),
         MS_FLOAT("saturation", j->saturation), MS_INT("blur", j->blur),
@@ -813,41 +847,95 @@ static float *lens_texels(const MsRender *r, const MsJson *nodes, MsLensTextures
     return texels;
 }
 
-// The rows drawn (none of size 0, no shadow's own row) in lists by how (GLARE_DRAW_*: `sizes`
-// their sizes), one after the other, then the shadows' rows (their references renumbered).
-// Returns 0 without the memory.
-static int sort_rows(float (*rows)[GLARE_FIELDS], int count, int sizes[GLARE_DRAW_LISTS]) {
-    // (all `count` rows land in `sorted`, the undrawn last: the rows past them stay 0)
+// Whether row `row` is stops without the options the kernel leaves out of bare stops but for
+// their sector, in Lens Flare's turned frame; a roundness at most 1 and a radius noise that
+// only shrinks them (r_noise_min, max at most 1), for their reach, bare_reach.
+static int plain_stops(const float *row) {
+    return row[GLARE_KIND] == GLARE_STOPS && row[GLARE_TURNED_FRAME] == 1 &&
+           row[GLARE_SHIFT_EDGE] == 0 && row[GLARE_DISTORT] == 0 && row[GLARE_LIMACON] == 0 &&
+           row[GLARE_RW_MIN] == 1 && row[GLARE_RW_MAX] == 1 && row[GLARE_WAVE] == 0 &&
+           (row[GLARE_RN_OCTAVES] <= 0 || (row[GLARE_RN_MIN] <= 1 && row[GLARE_RN_MAX] <= 1)) &&
+           row[GLARE_ROUNDNESS] <= 1;
+}
+
+// Whether their sector is a whole turn without softness (or none).
+static int whole_sector(const float *row) {
+    const float whole_turn = 2.0f * 3.14159265358979f - 1e-5f;
+    return row[GLARE_SECTOR] == 0 || (row[GLARE_WIDTH] >= whole_turn && row[GLARE_SOFTNESS] == 0);
+}
+
+// Whether row `row` is bare stops (GLARE_PART_BARE_STOPS: as the kernel leaves out, none of the
+// options it tests).
+static int bare_stops(const float *row) { return plain_stops(row) && whole_sector(row); }
+
+// Whether row `row` is bare rays (GLARE_PART_BARE_RAYS: in Lens Flare's turned frame, without
+// shift_edge).
+static int bare_rays(const float *row) {
+    return row[GLARE_KIND] == GLARE_RAYS && row[GLARE_TURNED_FRAME] == 1 &&
+           row[GLARE_SHIFT_EDGE] == 0;
+}
+
+// The part row `e` of `rows` (`count`) is drawn in: list x GLARE_PARTS + part, its list by how
+// (GLARE_DRAW_*: plain or special, masked by no shadow or bare stops), its part by kind and
+// what its options allow (GLARE_PART_*); GLARE_DRAW_ANY's part 0 for the rest (other shadows,
+// parts no list has: glare_part_drawn); GLARE_DRAW_LISTS x GLARE_PARTS when it is not drawn
+// (size 0, a shadow's own row, an unknown kind).
+static int row_part(float (*rows)[GLARE_FIELDS], int count, int e) {
+    const float *row = rows[e];
+    const int kind = (int)row[GLARE_KIND];
+    if (!(row[GLARE_R] > 0) || row[GLARE_HIDDEN] != 0 || kind < 0 || kind >= GLARE_KINDS)
+        return GLARE_DRAW_LISTS * GLARE_PARTS;
+    const int special = row[GLARE_RN_OCTAVES] > 0 || row[GLARE_NB] != 0 || row[GLARE_TEX] != 0 ||
+                        row[GLARE_TN_AMP] != 0 || row[GLARE_STREAK_AMP] != 0 ||
+                        row[GLARE_IRREGULAR] != 0 || row[GLARE_WAVE_BLUR] != 0;
+    const int shadow = (int)row[GLARE_SHADOW_ROW];
+    if (shadow > 0 && !(shadow <= count && bare_stops(rows[shadow - 1])))
+        return GLARE_DRAW_ANY * GLARE_PARTS; // (a shadow of another kind)
+    const int list = shadow > 0
+                         ? (special ? GLARE_DRAW_SPECIAL_BARE_SHADOWED : GLARE_DRAW_BARE_SHADOWED)
+                         : (special ? GLARE_DRAW_SPECIAL : GLARE_DRAW_PLAIN);
+    const int part = bare_stops(row)    ? GLARE_PART_BARE_STOPS
+                     : plain_stops(row) ? GLARE_PART_SECTOR_STOPS
+                     : bare_rays(row)   ? GLARE_PART_BARE_RAYS
+                                        : kind;
+    if (!glare_part_drawn(list, part))
+        return GLARE_DRAW_ANY * GLARE_PARTS;
+    return list * GLARE_PARTS + part;
+}
+
+// The rows sorted by part (row_part; `parts` their sizes), in their order within each, the
+// undrawn last, the shadows' references renumbered. Returns 0 without the memory.
+static int sort_rows(float (*rows)[GLARE_FIELDS], int count,
+                     int parts[GLARE_DRAW_LISTS * GLARE_PARTS]) {
+    enum { PARTS = GLARE_DRAW_LISTS * GLARE_PARTS };
     const size_t room = count > 0 ? (size_t)count : 1;
     float (*sorted)[GLARE_FIELDS] = malloc(room * sizeof *sorted);
-    int *at = malloc(room * sizeof(int)), n = 0;
-    if (!sorted || !at) {
+    int *part = malloc(room * sizeof(int)), *at = malloc(room * sizeof(int));
+    if (!sorted || !part || !at) {
         free(sorted);
+        free(part);
         free(at);
         return 0;
     }
-    for (int list = 0; list <= GLARE_DRAW_LISTS; ++list)
-        for (int e = 0; e < count; ++e) {
-            const int drawn = rows[e][GLARE_R] > 0 && rows[e][GLARE_HIDDEN] == 0;
-            const int special = rows[e][GLARE_RN_OCTAVES] > 0 || rows[e][GLARE_NB] != 0 ||
-                                rows[e][GLARE_TEX] != 0 || rows[e][GLARE_TN_AMP] != 0 ||
-                                rows[e][GLARE_STREAK_AMP] != 0 || rows[e][GLARE_IRREGULAR] != 0 ||
-                                rows[e][GLARE_WAVE_BLUR] != 0;
-            const int kind = !drawn ? GLARE_DRAW_LISTS
-                                    : (special ? GLARE_DRAW_SPECIAL : GLARE_DRAW_PLAIN) +
-                                          (rows[e][GLARE_SHADOW_ROW] > 0);
-            if (kind != list)
-                continue;
-            memcpy(sorted[n], rows[e], sizeof *sorted);
-            at[e] = n++;
-            if (list < GLARE_DRAW_LISTS)
-                ++sizes[list];
-        }
-    for (int e = 0; e < n; ++e)
+    // (each part's first place: the sizes of those before it, the undrawn rows' part last)
+    int first[PARTS + 1] = {0};
+    for (int e = 0; e < count; ++e) {
+        part[e] = row_part(rows, count, e);
+        if (part[e] < PARTS)
+            ++parts[part[e]];
+    }
+    for (int p = 1; p <= PARTS; ++p)
+        first[p] = first[p - 1] + parts[p - 1];
+    for (int e = 0; e < count; ++e)
+        at[e] = first[part[e]]++;
+    for (int e = 0; e < count; ++e)
+        memcpy(sorted[at[e]], rows[e], sizeof *sorted);
+    for (int e = 0; e < count; ++e)
         if (sorted[e][GLARE_SHADOW_ROW] > 0)
             sorted[e][GLARE_SHADOW_ROW] = (float)(at[(int)sorted[e][GLARE_SHADOW_ROW] - 1] + 1);
-    memcpy(rows, sorted, sizeof *sorted * (size_t)n);
+    memcpy(rows, sorted, sizeof *sorted * (size_t)count);
     free(sorted);
+    free(part);
     free(at);
     return 1;
 }
@@ -1004,7 +1092,12 @@ static int render(const MsRender *r) {
     } else {
         j.noise_count = share_noises(rows, j.count, noise_rows);
         texels = lens_texels(r, nodes, &textures, &texel_rows);
-        if (texels && !sort_rows(rows, j.count, j.sizes))
+        j.lines = 1;
+        for (int e = 0; e < j.count; ++e)
+            if (rows[e][GLARE_KIND] == GLARE_RAYS && rows[e][GLARE_LINES] > (float)j.lines)
+                j.lines = rows[e][GLARE_LINES] < GLARE_MAX_LINES ? (int)ceilf(rows[e][GLARE_LINES])
+                                                                 : GLARE_MAX_LINES;
+        if (texels && !sort_rows(rows, j.count, j.parts))
             ms_out_of_memory(r);
         else if (texels)
             ok = draw(r, &j, rows, noise_rows, texels, texel_rows, glow);
@@ -1060,6 +1153,10 @@ static int varying(const double *v) {
            (v[FLICKER_AMP] != 0 && v[FLICKER_SPEED] != 0) ||
            (v[ENABLE_MOTION_BLUR] != 0 && v[SHUTTER_ANGLE] > 0);
 }
+// What `varying` reads.
+static const char *const varying_params[] = {
+    "atmosphere_amp",     "atmosphere_speed", "flicker_amp", "flicker_speed",
+    "enable_motion_blur", "shutter_angle",    NULL};
 
 const MsEffect ms_lensflare_effect = {
     .id = MS_ID("LensFlare"),
@@ -1072,6 +1169,7 @@ const MsEffect ms_lensflare_effect = {
     .render = render,
     .identity = identity,
     .varying = varying,
+    .varying_params = varying_params,
     .release = release,
     MS_OVERLAYS(overlay),
     .presets = "lensflare",

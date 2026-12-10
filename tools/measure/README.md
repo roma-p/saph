@@ -30,6 +30,7 @@ This folder has the tools; `HANDOFF.md` has the working rules of the project.
 | `lf_compare_nk.py` | A Nuke script comparing Lens Flare presets by eye: per preset the reference's node, MillSaph's and their Merge difference, on black or a plate, same hotspot and pivot (wipe / flip in the viewer). |
 | `noise_draws.py` | Lens Flare's measured noise draws (the `.npy` tables of a measuring folder) into `src/halide/lensflare_noise_layout.h` and `src/effects/lensflare_noise_draws.c`. The laws, the constants' origin and how to measure them: `RANDOM.md`. |
 | `bitexact.sh` | Whether a change renders exactly as before: `build/` against a commit built in a worktree, every case of `tools/test_cases.txt` on the CPU and the GPU, byte for byte. |
+| `lensflare_parts.sh` | Whether Lens Flare's draw parts draw their rows as its pass for any row does: every preset and a few settings rendered by `millsaph_bench` as in use and all through that pass (profile `lensflare_any`), CPU and GPU, compared. For a change of a part's options (`ms_lensflare.c` `row_part`, `glare_elements.h`). |
 
 Everything goes through `~/millsaph_measure/` (in the home folder: Nuke's interface may not
 see a terminal's `/tmp`):

@@ -8,6 +8,8 @@
 //   millsaph_bench --sweep [width height] [renders] [effect]
 //   millsaph_bench --transfer [width height]          (CUDA copy speeds: transfer.c)
 //   millsaph_bench --dump DIR [width height] [renders] [case]
+//   millsaph_bench --cases FILE ...                   (FILE's cases, not bench_cases.txt's;
+//                                                    before the others)
 //
 // --dump: also writes each result to DIR/<case>_<api>.raw (floats), to check that a change
 // of the code leaves every pixel as it was (cmp the folders before and after).
@@ -78,16 +80,19 @@ static void soft_gpu(MsProfile *p) { p->soft_gpu = 1; }
 static void soft_cpu(MsProfile *p) { p->soft_gpu = 0; }
 static void blur_windows(MsProfile *p) { p->blur_prefix = 0; }
 static void blur_prefix(MsProfile *p) { p->blur_prefix = 1; }
+static void lensflare_any(MsProfile *p) { p->lensflare_any = 1; }
 
 // The variants of the profile a case names (profile=<name> in its settings).
 static const struct {
     const char *name;
     void (*tweak)(MsProfile *profile);
 } profiles[] = {
-    {"never_short", never_short}, {"always_short", always_short}, {"softer_cpu", softer_cpu},
-    {"plain", plain},             {"no_prefix", no_prefix},       {"rows", rows},
-    {"blocks", blocks},           {"soft_gpu", soft_gpu},         {"soft_cpu", soft_cpu},
-    {"blur_windows", blur_windows}, {"blur_prefix", blur_prefix},
+    {"never_short", never_short}, {"always_short", always_short},
+    {"softer_cpu", softer_cpu},   {"plain", plain},
+    {"no_prefix", no_prefix},     {"rows", rows},
+    {"blocks", blocks},           {"soft_gpu", soft_gpu},
+    {"soft_cpu", soft_cpu},       {"blur_windows", blur_windows},
+    {"blur_prefix", blur_prefix}, {"lensflare_any", lensflare_any},
 };
 
 #define MAX_CASES 1024
@@ -676,7 +681,13 @@ static void dump_result(const char *dump, const char *label, const char *api, co
 }
 
 int main(int argc, char **argv) {
-    const char *dump = NULL;
+    const char *dump = NULL, *cases_file = MILLSAPH_BENCH_CASES;
+    if (argc >= 3 && strcmp(argv[1], "--cases") == 0) {
+        cases_file = argv[2];
+        argv[2] = argv[0];
+        argc -= 2;
+        argv += 2;
+    }
     if (argc >= 3 && strcmp(argv[1], "--dump") == 0) {
         dump = argv[2];
         make_dir(dump);
@@ -709,12 +720,12 @@ int main(int argc, char **argv) {
 
     for (int a = 0; a < MS_API_COUNT; ++a)
         defaults[a] = *ms_profile((MsApi)a);
-    // The cases: tools/perf/bench_cases.txt.
-    char *text = read_text(MILLSAPH_BENCH_CASES);
+    // The cases: tools/perf/bench_cases.txt, or --cases' file.
+    char *text = read_text(cases_file);
     Case *cases = text ? malloc(MAX_CASES * sizeof(Case)) : NULL;
     const int case_count = cases ? read_cases(text, cases, MAX_CASES) : 0;
     if (case_count <= 0) {
-        printf("no cases in %s\n", MILLSAPH_BENCH_CASES);
+        printf("no cases in %s\n", cases_file);
         free(cases);
         free(text);
         return 1;

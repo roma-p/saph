@@ -64,6 +64,22 @@ EFFECTS = {
     "JpegDamage": ("Stylize.S_JpegDamage_v1", "JpegDamage_v1"),
     "PixelSort": ("Stylize.S_PixelSort_v1", "PixelSort_v1"),
     "Mosaic": ("Stylize.S_Mosaic_v1", "Mosaic_v1"),
+    "Kaleido": ("Stylize.S_Kaleido_v1", "Kaleido_v1"),
+    "KaleidoPolar": ("Stylize.S_KaleidoPolar_v1", "KaleidoPolar_v1"),
+    "KaleidoRadial": ("Stylize.S_KaleidoRadial_v1", "KaleidoRadial_v1"),
+    "SoftFocus": ("BlurSharpen.S_SoftFocus_v1", "SoftFocus_v1"),
+    "Emboss": ("Stylize.S_Emboss_v1", "Emboss_v1"),
+    "EmbossDistort": ("Stylize.S_EmbossDistort_v1", "EmbossDistort_v1"),
+    "EmbossGlass": ("Stylize.S_EmbossGlass_v1", "EmbossGlass_v1"),
+    "EmbossShiny": ("Stylize.S_EmbossShiny_v1", "EmbossShiny_v1"),
+    "TextureNoiseEmboss": ("Render.S_TextureNoiseEmboss_v1", "TextureNoiseEmboss_v1"),
+    "WarpPolar": ("Distort.S_WarpPolar_v1", "WarpPolar_v1"),
+    "WarpFishEye": ("Distort.S_WarpFishEye_v1", "WarpFishEye_v1"),
+    "WarpPuff": ("Distort.S_WarpPuff_v1", "WarpPuff_v1"),
+    "WarpWaves2": ("Distort.S_WarpWaves2_v1", "WarpWaves2_v1"),
+    "DistortBlur": ("Distort.S_DistortBlur_v1", "DistortBlur_v1"),
+    "WarpDrops": ("Distort.S_WarpDrops_v1", "WarpDrops_v1"),
+    "Shake": ("Distort.S_Shake_v1", "Shake_v1"),
 }
 # MillSaph's input for each of the reference node's, where they differ (None: MillSaph has
 # none; that input of a job is left out on MillSaph's node).

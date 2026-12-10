@@ -25,6 +25,10 @@ EdgeAwareBlur --half --pad 3
 EdgeAwareBlur blur_type=1 --half
 Distort blur_mask=0.05 --half
 Distort enable_gpu=0 --half --pad 2
+DistortBlur
+DistortBlur enable_gpu=0
+DistortBlur !Lens subpixel=0 warp_amount=0.7 rotate_blur_dir=37 wrap_x=1 wrap_y=0 crop_left=0.1 crop_top=0.2
+DistortBlur blur_amount=0 warp_amount=-1.2 amount_rel_x=3 invert_mask=1 blur_mask=0.05 --half --pad 3
 Mosaic
 Mosaic pixel_frequency=17 pixel_rel_height=1.37 pixel_shift_x=0.003 pixel_shift_y=-0.01 smooth_colors=0.01 crop_left=0.1 crop_top=0.2 blur_mask=0.02 mask_use=1 invert_mask=1 mix_with_source=0.3
 Mosaic !Mask smooth_colors=0.2 crop_left=0.9 crop_right=0.5 pixel_frequency=4
@@ -102,3 +106,51 @@ TVDamage
 TVDamage !Mask reception_master=1 vertical_hold=1 horizontal_hold=1 fast_forward_amount=1 tape_dropout_brightness=1 dropout_y_threshold=0.2 orthicon=2 darks_width=1
 TVDamage !Mask Mode=1 hue_shift=0.3 saturation=0.5 tint_darks=0.2 fish_eye=-2 turn_off=0.5 tv_pixels=40 num_ghosts=30 vary_position=1
 TVDamage turn_off=0.1 fish_eye=3 downsample=0 invert_mask=1 --half --pad 3
+SoftFocus
+SoftFocus !Mask soft_width=0.05 width_rel_x=2 mix_with_blurred=0.3 mix_with_source=0.2 brightness=1.5 offset_darks=-0.3 subpixel=0
+SoftFocus mask_use=1 invert_mask=1 blur_mask=0.02 --half --pad 3
+Emboss
+Emboss !Mask light_dir=0.8,0.2 brightness=1.5 light_color=1,0.7,0.4 bumps_scale=2 bumps_threshold=0.3 bumps_smooth=0.01
+Emboss bumps_smooth=0.004 subpixel_smooth=0 mask_use=1 invert_mask=1 blur_mask=0.01 --half --pad 3
+EmbossShiny
+EmbossShiny !Mask light_dir=0.5,0.5 hilight_brightness=1 hilight_size=0.2 bumps_scale=3 bumps_smooth=0
+EmbossShiny invert_mask=1 light_dir=0.1,0.9 hilight_size=3 --half --pad 3
+EmbossDistort
+EmbossDistort !Mask distort_amount=-1.5 wrap_x=0 wrap_y=1 filter=0 crop_left=0.1 crop_top=0.05 bumps_smooth=0.02 light_dir=0.7,0.3
+EmbossDistort invert_mask=1 bumps_threshold=0.2 --half --pad 3
+EmbossGlass
+EmbossGlass !Mask warp_red=1 warp_blue=2 steps=8 filter=0 wrap_x=1 hilight_size=1
+EmbossGlass steps=3.7 distort_amount=2 --half --pad 3
+TextureNoiseEmboss
+TextureNoiseEmboss !Mask frequency=5 frequency_rel_x=1 octaves=3 seed=1.7 bumps_scale=4 bumps_threshold=0.4 bumps_smooth=0.004 shift_x=0.1 combine=5 bg_brightness=0.7 surface_color=1,0.6,0.3
+TextureNoiseEmboss combine=0 invert_mask=1 light_dir=0.5,0.5 hilight_size=2 --half --pad 3
+KaleidoPolar
+KaleidoPolar !Mask z_dist=2 rotate=30 stretch_x=2 stretch_y=0.5 inside_shift_y=0.05 angle_repeats=5 kaleido_amount=0.7 filter=0 crop_left=0.1
+KaleidoPolar center=0.3,0.6 invert_mask=1 --half --pad 3
+KaleidoRadial
+KaleidoRadial !Mask slices=3.5 rotate=20 rotate_kaleido=10 rotate_inside=15 shift_inside=0.4,0.6 wrap=1 filter=0
+KaleidoRadial wrap=0 z_dist=0.5 kaleido_amount=0.5 --half --pad 3
+Kaleido
+Kaleido !Mask Pattern=1 z_dist=3 rotate=20 inside_shift_x=0.05 inside_z_dist=1.5 inside_rotate=15 filter=0 wrap_x=1 wrap_y=0
+Kaleido !Mask Pattern=2 center=0.4,0.6 kaleido_amount=0.7 crop_left=0.1
+Kaleido Pattern=3 invert_mask=1 --half --pad 3
+WarpPolar
+WarpPolar !Mask angle=30 angle_repeats=2.5 stretch_x=1.5 inner_radius=0.05 outer_radius=0.3 wrap_x=2 wrap_y=0 filter=0
+WarpPolar center=0.3,0.6 invert_mask=1 --half --pad 3
+WarpFishEye
+WarpFishEye !Mask amount=-0.7 z_dist=1.5 rotate=20 shift_orig_x=0.05 wrap_x=1 filter=0
+WarpFishEye amount=3 center=0.6,0.4 --half --pad 3
+WarpPuff
+WarpPuff !Mask direction=1 amount=1.5 smoothness=0.02 rotate_warp_dir=45 wrap_y=0
+WarpPuff smoothness=0 filter=0 --half --pad 3
+WarpWaves2
+WarpWaves2 !Mask A_amplitude=0.1 A_frequency=4 A_angle=70 A_displace_angle=90 A_phase_start=0.3 B_amplitude=0 z_dist=1.5 wrap_x=1 filter=0
+WarpWaves2 B_frequency=8 B_phase_speed=2 invert_mask=1 --half --pad 3
+WarpDrops
+WarpDrops !Centers
+WarpDrops amplitude=2 frequency=13 rel_height=2 rotate_rel_h=30 threshold_cntrs=0.3 max_centers=5 phase_start=0.25 phase_speed=0.7 inner_radius=0.05 z_dist=1.5 wrap_x=1 filter=0
+WarpDrops max_centers=100 outer_radius=0.6 outer_softness=0.1 invert_mask=1 --half --pad 3
+Shake
+Shake !Mask motion_blur=1 x_wave_amp=0.05 z_wave_amp=0.03 tilt_rand_amp=8 wrap_x=1 wrap_y=0 --time 7
+Shake Style=1 stillness=0.3 RGB_randomness=1 red_phase=0.03 apply_mask=1 crop_left=0.05 --time 12
+Shake Style=2 drift=0.8 center_bias=0.4 motion_blur=1 mo_blur_length=2 seed=1.5 --half --pad 3 --time 5

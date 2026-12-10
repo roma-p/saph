@@ -82,7 +82,8 @@ typedef struct {
     const char *def_text;      // STRING: the default text
     // BUTTON: what pressing it does; returns 0 with the reason in err (shown by the host)
     int (*press)(MsHost *host, char *err, size_t err_size);
-    // 1: kept (saved in scripts and presets) but not shown (it does nothing, or no longer)
+    // 1: kept (saved in scripts and presets) but not shown (it does nothing, or no longer; or
+    // a text too long for the hosts' text fields, edited in a window of its own)
     int hidden;
     // 1: applying a preset leaves it as it is (unless the preset sets it): the framing and the
     // viewer's controls, as the reference's Load Preset keeps them
@@ -183,7 +184,9 @@ typedef struct MsRender {
 // Parameters are named; NULL leaves one out. Lengths are pixels of the frame. A shape is
 // drawn around its centre: the POINT `point` (with `point2`: halfway between the two), or
 // the middle of the Source's frame without one. Its length r = factor x size x scale
-// (factor 0: 1, scale NULL: 1); rel_x and rel_y stretch it across and up.
+// (factor 0: 1, scale NULL: 1; `per_width`: factor x the frame's width / size instead of
+// factor x size); rel_x and rel_y stretch it across and up; `turn` (an ANGLE parameter, or
+// NULL) turns an ELLIPSE and its ARROW_X, ARROW_Y round the centre.
 typedef enum {
     // An ellipse, radii r x rel_x and r x rel_y. Drags `scale` (else `size`): the ellipse
     // follows the pen.
@@ -200,6 +203,9 @@ typedef enum {
     // `point2` with it).
     MS_OVERLAY_CROSSHAIR,
     MS_OVERLAY_SUN, // eight short rays round the centre (fixed size): drags it as CROSSHAIR
+    // An arrow from the centre (fixed size on the screen) towards the angle `size` (degrees,
+    // an ANGLE parameter) plus `factor` degrees, an arc across its end: drags the angle.
+    MS_OVERLAY_ANGLE,
     // The rectangle with corners `point` and `point2`: its corners and its sides drag the
     // coordinates of the points they are made of.
     MS_OVERLAY_RECT,
@@ -213,6 +219,8 @@ typedef struct {
     const char *size, *scale, *rel_x, *rel_y;
     double factor;
     double dir[2]; // RAY: its direction (from the centre to the end where r = 1)
+    const char *turn;
+    int per_width;
 } MsOverlay;
 
 typedef struct {
@@ -240,8 +248,10 @@ typedef struct {
     // Load Preset button.
     const char *presets;
     // Optional: 1 when the result changes from frame to frame with these settings (values as
-    // MsRender.values; frame_varying: always). The hosts ask again when a parameter changes.
+    // MsRender.values; frame_varying: always). The hosts ask again when one of the parameters
+    // it reads changes: their names in `varying_params` (NULL-terminated).
     int (*varying)(const double *values);
+    const char *const *varying_params;
 } MsEffect;
 
 // An MsEffect's tables with their counts (ARRAY_SIZE: common/defines.h), by field name with the

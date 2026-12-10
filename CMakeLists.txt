@@ -204,6 +204,32 @@ ms_kernel(pixel_sort_down GENERATOR ms_pixel_sort_down CPU GPU)
 ms_kernel(flicker_match GENERATOR ms_flicker_match CPU GPU)
 # MS_Flicker: the gains of the frame, the image.
 ms_kernel(flicker GENERATOR ms_flicker CPU GPU)
+# MS_Emboss and MS_EmbossShiny: their light (emboss.h).
+ms_kernel(emboss GENERATOR ms_emboss CPU GPU)
+ms_kernel(emboss_shiny GENERATOR ms_emboss PARAMS light=shiny CPU GPU)
+# (MS_EmbossDistort / Glass: their warp, then emboss_shiny)
+ms_kernel(emboss_shift GENERATOR ms_emboss_shift CPU GPU)
+ms_kernel(emboss_warp GENERATOR ms_emboss_warp CPU GPU)
+ms_kernel(texture_noise_emboss GENERATOR ms_texture_noise_emboss CPU GPU)
+# MS_KaleidoPolar and MS_KaleidoRadial: their folds.
+ms_kernel(kaleido_polar GENERATOR ms_kaleido PARAMS fold=polar CPU GPU)
+ms_kernel(kaleido_radial GENERATOR ms_kaleido PARAMS fold=radial CPU GPU)
+ms_kernel(kaleido_tiles GENERATOR ms_kaleido_tiles CPU GPU)
+# MS_WarpPolar and MS_WarpFishEye: their places.
+ms_kernel(place_warp_polar GENERATOR ms_place_warp PARAMS map=polar CPU GPU)
+ms_kernel(place_warp_fisheye GENERATOR ms_place_warp PARAMS map=fisheye CPU GPU)
+ms_kernel(place_warp_waves GENERATOR ms_place_warp PARAMS map=waves CPU GPU)
+ms_kernel(place_warp_drops GENERATOR ms_place_warp PARAMS map=drops CPU GPU)
+# MS_WarpDrops' centres: the weights, Glare's regions with 4 neighbours, the list.
+foreach(name drops_weights drops_centres)
+  ms_kernel(${name} GENERATOR ms_${name} CPU GPU)
+endforeach()
+ms_kernel(drops_label_round GENERATOR ms_glare_label_round PARAMS neighbours=4 CPU GPU)
+# MS_Shake: the moves at this frame, then the Source read there.
+ms_kernel(shake_moves GENERATOR ms_shake_moves CPU GPU)
+ms_kernel(shake_warp GENERATOR ms_shake_warp CPU GPU)
+# MS_SoftFocus.
+ms_kernel(softfocus GENERATOR ms_softfocus CPU GPU)
 # MS_TVDamage: the reception, the orthicon's bright parts, the screen, the picture's end.
 ms_kernel(tv_damage_source GENERATOR ms_tv_damage_source CPU GPU)
 ms_kernel(tv_damage_bright GENERATOR ms_tv_damage_bright CPU GPU)
@@ -233,6 +259,8 @@ endforeach()
 foreach(name lensflare_occlusion lensflare_draw lensflare_glow lensflare_finish)
   ms_kernel(${name} GENERATOR ms_${name} CPU GPU)
 endforeach()
+# (the finish without Blur Flare)
+ms_kernel(lensflare_finish_sharp GENERATOR ms_lensflare_finish PARAMS blurred=false CPU GPU)
 # (its own textures, generated on the CPU before the rest)
 ms_kernel(lensflare_texture GENERATOR ms_lensflare_texture CPU)
 # The effects that convolve by FFT (src/effects/fft.c): one stage of a transform.
@@ -242,8 +270,8 @@ foreach(name rack_defocus_prepare rack_defocus_soften rack_defocus_kernel rack_d
              rack_defocus_show)
   ms_kernel(${name} GENERATOR ms_${name} CPU GPU)
 endforeach()
-# MS_Distort.
-foreach(name distort_shift distort_levels distort_warp)
+# MS_Distort, MS_DistortBlur.
+foreach(name distort_shift distort_levels distort_warp distort_blur)
   ms_kernel(${name} GENERATOR ms_${name} CPU GPU)
 endforeach()
 # MS_EdgeAwareBlur, the Domain Transform filter: Sharp and Softer have a GPU version (in
@@ -444,6 +472,26 @@ else()
   add_custom_target(millsaph_presets ALL DEPENDS ${CMAKE_BINARY_DIR}/presets.stamp)
   add_dependencies(MillSaph millsaph_presets)
 endif()
+
+# The icons in the bundle's Contents/Resources, where OFX hosts (Nuke) look for them: the menu's,
+# named after the group (MS_GROUP), and each effect's, named after its identifier (MS_ID), all
+# icons/MillSaph.png.
+set(icon ${CMAKE_SOURCE_DIR}/icons/MillSaph.png)
+set(icon_copies COMMAND ${CMAKE_COMMAND} -E copy ${icon} ${bundle}/Contents/Resources/MillSaph.png)
+file(STRINGS src/effects/list.def effect_lines REGEX "^MS_EFFECT\\(")
+foreach(line ${effect_lines})
+  string(REGEX REPLACE "^MS_EFFECT\\(([A-Za-z0-9]+),.*" "\\1" effect "${line}")
+  list(APPEND icon_copies COMMAND ${CMAKE_COMMAND} -E copy ${icon}
+       ${bundle}/Contents/Resources/com.xiaoluo.millsaph.${effect}.png)
+endforeach()
+add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/icons.stamp
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${bundle}/Contents/Resources
+  ${icon_copies}
+  COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_BINARY_DIR}/icons.stamp
+  DEPENDS ${icon} src/effects/list.def
+  COMMENT "Icons")
+add_custom_target(millsaph_icons ALL DEPENDS ${CMAKE_BINARY_DIR}/icons.stamp)
+add_dependencies(MillSaph millsaph_icons)
 
 # build/<mac|lin>/bin/test_host: a minimal OFX host running the plugin outside a DCC (tools/test_host.c;
 # tools/measure/ms_render.py, bitexact.sh). (dlopen: not on Windows.)

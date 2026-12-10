@@ -1,6 +1,10 @@
 #include "ofx/host.h"
+
+#include <stdio.h>
+
 #include "common/defines.h"
 #include "common/effect.h"
+#include "common/log.h"
 #include "engine/engine.h"
 
 static const OfxHost *ofx_host; // given by setHost
@@ -15,6 +19,37 @@ static int loaded_count;
 
 void ms_set_host(OfxHost *host) { ofx_host = host; }
 
+// The host and what it leaves out of what the plugin can use, once per session: hosts tested
+// only at the studio show it in its log.
+static void log_host(void) {
+    char *name = "?", *version = "?";
+    ms_prop->propGetString(ofx_host->host, kOfxPropName, 0, &name);
+    ms_prop->propGetString(ofx_host->host, kOfxPropVersionLabel, 0, &version);
+    char missing[256] = "";
+    size_t used = 0;
+    const struct {
+        int present;
+        const char *name;
+    } optional[] = {
+        {ms_param->paramGetNumKeys != NULL, "paramGetNumKeys"},
+        {ms_param->paramEditBegin != NULL && ms_param->paramEditEnd != NULL, "paramEditBegin"},
+        {ms_message != NULL, "message suite"},
+        {ms_draw != NULL, "draw suite"},
+        {ms_interact != NULL && ms_interact->interactRedraw != NULL, "interactRedraw"},
+    };
+    for (size_t i = 0; i < sizeof optional / sizeof optional[0] && used < sizeof missing; ++i)
+        if (!optional[i].present)
+            used +=
+                (size_t)snprintf(missing + used, sizeof missing - used, " %s", optional[i].name);
+    // (render scales other than 1 and draft renders: whether the host says it may ask for them,
+    // -1 when it does not say)
+    int scales = -1, draft = -1;
+    ms_prop->propGetInt(ofx_host->host, kOfxImageEffectPropSupportsMultiResolution, 0, &scales);
+    ms_prop->propGetInt(ofx_host->host, kOfxImageEffectPropRenderQualityDraft, 0, &draft);
+    ms_log("host %s %s; without:%s; multi-resolution %d, draft %d", name, version,
+           used ? missing : " nothing", scales, draft);
+}
+
 OfxStatus ms_load(void) {
     if (!ofx_host)
         return kOfxStatErrMissingHostFeature;
@@ -26,7 +61,8 @@ OfxStatus ms_load(void) {
     ms_interact = ofx_host->fetchSuite(ofx_host->host, kOfxInteractSuite, 1); // optional
     if (!ms_prop || !ms_effect || !ms_param)
         return kOfxStatErrMissingHostFeature;
-    ++loaded_count;
+    if (loaded_count++ == 0)
+        log_host();
     return kOfxStatOK;
 }
 

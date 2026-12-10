@@ -97,7 +97,7 @@ static const MsParam params[] = {
 };
 
 // The noise's lattice points per unit of Rand Freq x t / 24 (sets how fast it changes, as
-// the reference's).
+// the reference's): src/halide/noise.h TIME_LATTICE.
 #define NOISE_LATTICE (4.0 / 3.0)
 
 // One render: images and settings of the kernel.

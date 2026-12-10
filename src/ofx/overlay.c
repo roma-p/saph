@@ -35,6 +35,9 @@
 #define SUN_OUT 22.0   // to 22 (the diagonal ones from 11 to 25)
 #define SUN_DIAGONAL_IN 11.0
 #define SUN_DIAGONAL_OUT 25.0
+#define ANGLE_IN 46.0   // an angle's arrow: from 46 pixels from the centre
+#define ANGLE_OUT 150.0 // to 150, an arc of 2 x ANGLE_ARC degrees across its end
+#define ANGLE_ARC 6.0
 #define BRACKET 7.0 // a rectangle's corner: two arms this long, then a gap
 #define SIDE_GAP 20.0
 #define DOT 1.5
@@ -122,6 +125,14 @@ static double get(const Ctx *c, const char *name, double def) {
     return v;
 }
 
+// Whether the parameter has keys. (Hosts may leave out the suite's optional functions: they
+// are checked before each call here.)
+static int has_keys(OfxParamHandle param) {
+    unsigned int keys = 0;
+    return ms_param->paramGetNumKeys && ms_param->paramGetNumKeys(param, &keys) == kOfxStatOK &&
+           keys > 0;
+}
+
 // Sets a value at the time (a key where the parameter has some), within its limits.
 static void set(const Ctx *c, const char *name, double v) {
     const MsParam *p = name ? param_info(c->e, name) : NULL;
@@ -138,9 +149,7 @@ static void set(const Ctx *c, const char *name, double v) {
         v /= c->extent[0];
     else if (p->type == MS_PARAM_HEIGHT && c->extent[1] > 0.0)
         v /= c->extent[1];
-    unsigned int keys = 0;
-    ms_param->paramGetNumKeys(param, &keys);
-    if (keys > 0)
+    if (has_keys(param))
         ms_param->paramSetValueAtTime(param, c->time, v);
     else
         ms_param->paramSetValue(param, v);
@@ -153,11 +162,9 @@ static int get_point(const Ctx *c, const char *name, double xy[2]) {
 
 static void set_point(const Ctx *c, const char *name, const double xy[2]) {
     OfxParamHandle param = param_handle(c, name);
-    unsigned int keys = 0;
     if (!param)
         return;
-    ms_param->paramGetNumKeys(param, &keys);
-    if (keys > 0)
+    if (has_keys(param))
         ms_param->paramSetValueAtTime(param, c->time, xy[0], xy[1]);
     else
         ms_param->paramSetValue(param, xy[0], xy[1]);
@@ -170,7 +177,21 @@ typedef struct {
     double c[2];       // its centre
     double r, rx, ry;  // its length, across and up
     double a[2], b[2]; // the points `point` and `point2`
+    double u[2];       // its x axis (turned by `turn`; its y axis: (-u[1], u[0]))
 } Shape;
+
+// A shape's point at (x, y) along its axes from its centre.
+static void shape_point(const Shape *s, double x, double y, double out[2]) {
+    out[0] = s->c[0] + x * s->u[0] - y * s->u[1];
+    out[1] = s->c[1] + x * s->u[1] + y * s->u[0];
+}
+
+// The offset of `at` from the shape's centre along its axes.
+static void shape_local(const Shape *s, const double at[2], double out[2]) {
+    const double dx = at[0] - s->c[0], dy = at[1] - s->c[1];
+    out[0] = dx * s->u[0] + dy * s->u[1];
+    out[1] = dy * s->u[0] - dx * s->u[1];
+}
 
 static int shape_at(const Ctx *c, const MsOverlay *o, Shape *s) {
     memset(s, 0, sizeof *s);
@@ -189,9 +210,15 @@ static int shape_at(const Ctx *c, const MsOverlay *o, Shape *s) {
         s->c[0] = c->middle[0];
         s->c[1] = c->middle[1];
     }
-    s->r = (o->factor != 0.0 ? o->factor : 1.0) * get(c, o->size, 1.0) * get(c, o->scale, 1.0);
+    const double factor = o->factor != 0.0 ? o->factor : 1.0, size = get(c, o->size, 1.0);
+    s->r =
+        (o->per_width ? factor * c->extent[0] / (fabs(size) > 1e-9 ? size : 1e-9) : factor * size) *
+        get(c, o->scale, 1.0);
     s->rx = s->r * get(c, o->rel_x, 1.0);
     s->ry = s->r * get(c, o->rel_y, 1.0);
+    const double turn = get(c, o->turn, 0.0) * PI / 180.0;
+    s->u[0] = cos(turn);
+    s->u[1] = sin(turn);
     return 1;
 }
 
@@ -242,9 +269,10 @@ static void line(const Pen *p, double x0, double y0, double x1, double y1) {
     draw_points(p, GL_LINES, pts, 2);
 }
 
-// An ellipse (rx, ry canonical), or a circle of `pixels` on the screen when rx is 0.
-static void ellipse(const Pen *p, const double c[2], double rx, double ry, double pixels,
-                    GLenum mode) {
+// An ellipse (rx, ry canonical, along the axes u and its normal), or a circle of `pixels` on
+// the screen when rx is 0.
+static void ellipse_turned(const Pen *p, const double c[2], double rx, double ry, const double u[2],
+                           double pixels, GLenum mode) {
     enum { N = 128 };
     OfxPointD pts[N];
     if (pixels > 0.0) {
@@ -252,11 +280,17 @@ static void ellipse(const Pen *p, const double c[2], double rx, double ry, doubl
         ry = pixels * p->c->pixel[1];
     }
     for (int i = 0; i < N; ++i) {
-        const double a = 2.0 * PI * i / N;
-        pts[i].x = c[0] + rx * cos(a);
-        pts[i].y = c[1] + ry * sin(a);
+        const double a = 2.0 * PI * i / N, x = rx * cos(a), y = ry * sin(a);
+        pts[i].x = c[0] + x * u[0] - y * u[1];
+        pts[i].y = c[1] + x * u[1] + y * u[0];
     }
     draw_points(p, mode, pts, N);
+}
+
+static void ellipse(const Pen *p, const double c[2], double rx, double ry, double pixels,
+                    GLenum mode) {
+    static const double along_x[2] = {1.0, 0.0};
+    ellipse_turned(p, c, rx, ry, along_x, pixels, mode);
 }
 
 // A double arrow across (ux, uy) (a unit vector) through (x, y), sized on the screen.
@@ -280,19 +314,26 @@ static void ray_pixels(const Pen *p, const double c[2], double ux, double uy, do
     line(p, c[0] + in * ux * sx, c[1] + in * uy * sy, c[0] + out * ux * sx, c[1] + out * uy * sy);
 }
 
+// An ANGLE shape's direction (radians, anticlockwise from x).
+static double angle_of(const Ctx *c, const MsOverlay *o) {
+    return (get(c, o->size, 0.0) + o->factor) * PI / 180.0;
+}
+
 static void draw_shape(const Pen *p, const MsOverlay *o, const Shape *s, int lit) {
     const Ctx *c = p->c;
     set_colour(p, lit ? LIT : o->colour);
     switch (o->kind) {
     case MS_OVERLAY_ELLIPSE:
-        ellipse(p, s->c, s->rx, s->ry, 0.0, GL_LINE_LOOP);
+        ellipse_turned(p, s->c, s->rx, s->ry, s->u, 0.0, GL_LINE_LOOP);
         break;
     case MS_OVERLAY_ARROW_X:
-        arrow(p, s->c[0] + s->rx, s->c[1], 1.0, 0.0);
+    case MS_OVERLAY_ARROW_Y: {
+        const int x = o->kind == MS_OVERLAY_ARROW_X;
+        double at[2];
+        shape_point(s, x ? s->rx : 0.0, x ? 0.0 : s->ry, at);
+        arrow(p, at[0], at[1], x ? s->u[0] : -s->u[1], x ? s->u[1] : s->u[0]);
         break;
-    case MS_OVERLAY_ARROW_Y:
-        arrow(p, s->c[0], s->c[1] + s->ry, 0.0, 1.0);
-        break;
+    }
     case MS_OVERLAY_RAY:
         line(p, s->c[0] - s->r * o->dir[0], s->c[1] - s->r * o->dir[1], s->c[0] + s->r * o->dir[0],
              s->c[1] + s->r * o->dir[1]);
@@ -317,6 +358,29 @@ static void draw_shape(const Pen *p, const MsOverlay *o, const Shape *s, int lit
                 ray_pixels(p, s->c, cos(a), sin(a), SUN_DIAGONAL_IN, SUN_DIAGONAL_OUT);
         }
         break;
+    case MS_OVERLAY_ANGLE: {
+        const double a = angle_of(c, o);
+        ray_pixels(p, s->c, cos(a), sin(a), ANGLE_IN, ANGLE_OUT);
+        // the arc across the end, a head at each of its ends (turning either way)
+        enum { N = 9 };
+        OfxPointD pts[N];
+        const double half = ANGLE_ARC * PI / 180.0;
+        for (int i = 0; i < N; ++i) {
+            const double t = a - half + 2.0 * half * i / (N - 1);
+            pts[i].x = s->c[0] + ANGLE_OUT * cos(t) * c->pixel[0];
+            pts[i].y = s->c[1] + ANGLE_OUT * sin(t) * c->pixel[1];
+        }
+        draw_points(p, GL_LINE_STRIP, pts, N);
+        for (int end = -1; end <= 1; end += 2) {
+            const double t = a + end * half, tx = -sin(t) * end, ty = cos(t) * end; // along
+            const double ex = s->c[0] + ANGLE_OUT * cos(t) * c->pixel[0];
+            const double ey = s->c[1] + ANGLE_OUT * sin(t) * c->pixel[1];
+            for (int side = -1; side <= 1; side += 2)
+                line(p, ex, ey, ex + (-HEAD_LENGTH * tx + side * HEAD_WIDTH * cos(t)) * c->pixel[0],
+                     ey + (-HEAD_LENGTH * ty + side * HEAD_WIDTH * sin(t)) * c->pixel[1]);
+        }
+        break;
+    }
     case MS_OVERLAY_RECT: {
         double corner[4][2];
         rect_corners(s, corner);
@@ -357,7 +421,13 @@ static double segment_distance(const double p[2], const double a[2], const doubl
 static double distance(const Ctx *c, const MsOverlay *o, const Shape *s, const double at[2],
                        int *part) {
     const double sx = c->pixel[0], sy = c->pixel[1];
-    const double p[2] = {(at[0] - s->c[0]) / sx, (at[1] - s->c[1]) / sy}; // from the centre
+    double local[2];
+    shape_local(s, at, local);
+    // from the centre (an ELLIPSE and its arrows: along the shape's axes)
+    const int turned = o->kind == MS_OVERLAY_ELLIPSE || o->kind == MS_OVERLAY_ARROW_X ||
+                       o->kind == MS_OVERLAY_ARROW_Y;
+    const double p[2] = {(turned ? local[0] : at[0] - s->c[0]) / sx,
+                         (turned ? local[1] : at[1] - s->c[1]) / sy};
     const double from_centre = sqrt(p[0] * p[0] + p[1] * p[1]);
     *part = 0;
     switch (o->kind) {
@@ -389,6 +459,12 @@ static double distance(const Ctx *c, const MsOverlay *o, const Shape *s, const d
     }
     case MS_OVERLAY_SUN:
         return from_centre <= SUN_DIAGONAL_OUT ? 0.0 : from_centre - SUN_DIAGONAL_OUT;
+    case MS_OVERLAY_ANGLE: {
+        const double a = angle_of(c, o);
+        const double from[2] = {ANGLE_IN * cos(a), ANGLE_IN * sin(a)};
+        const double to[2] = {ANGLE_OUT * cos(a), ANGLE_OUT * sin(a)};
+        return segment_distance(p, from, to);
+    }
     case MS_OVERLAY_RECT: {
         double corner[4][2], q[4][2];
         rect_corners(s, corner);
@@ -448,10 +524,20 @@ static struct {
     int hover;    // the shape under the pen (-1: none)
     int dragging; // 1 while a shape is dragged (the `hover` one)
     int part;
-    double pen[2]; // where the drag started
-    Shape start;   // the shape then
-    double value;  // the value it edits then
+    double pen[2];            // where the drag started
+    Shape start;              // the shape then
+    double value;             // the value it edits then
+    OfxParamSetHandle params; // the instance's parameters, their changes one edit (paramEditBegin)
 } state = {.effect = NULL, .hover = -1};
+
+// The drag over: its edit closed, whatever ends it (pen up, focus lost, instance gone), as an
+// edit left open can hold the host's renders and undo.
+static void drag_end(void) {
+    if (state.dragging && state.params && ms_param->paramEditEnd)
+        ms_param->paramEditEnd(state.params);
+    state.dragging = 0;
+    state.params = NULL;
+}
 
 static int lit_shape(OfxImageEffectHandle effect) {
     return state.effect == effect ? state.hover : -1;
@@ -488,7 +574,7 @@ static OfxStatus draw_overlay(const MsEffect *e, OfxPropertySetHandle in_args) {
 }
 
 static void redraw(const void *handle) {
-    if (ms_interact && handle)
+    if (ms_interact && ms_interact->interactRedraw && handle)
         ms_interact->interactRedraw((OfxInteractHandle)handle);
 }
 
@@ -503,20 +589,24 @@ static void drag_to(const Ctx *c, const MsOverlay *o, const double at[2]) {
     case MS_OVERLAY_ELLIPSE: { // the ellipse through the pen
         if (fabs(s->rx) < 1e-9 || fabs(s->ry) < 1e-9)
             return;
-        const double x0 = (state.pen[0] - s->c[0]) / s->rx, y0 = (state.pen[1] - s->c[1]) / s->ry;
-        const double x1 = (at[0] - s->c[0]) / s->rx, y1 = (at[1] - s->c[1]) / s->ry;
+        double l0[2], l1[2];
+        shape_local(s, state.pen, l0);
+        shape_local(s, at, l1);
+        const double x0 = l0[0] / s->rx, y0 = l0[1] / s->ry;
+        const double x1 = l1[0] / s->rx, y1 = l1[1] / s->ry;
         const double q0 = sqrt(x0 * x0 + y0 * y0), q1 = sqrt(x1 * x1 + y1 * y1);
-        if (q0 > 1e-6)
-            set(c, scaled(o), state.value * q1 / q0);
+        // (per_width: the value is the inverse of the size)
+        if (q0 > 1e-6 && (!o->per_width || q1 > 1e-6))
+            set(c, scaled(o), o->per_width ? state.value * q0 / q1 : state.value * q1 / q0);
         break;
     }
-    case MS_OVERLAY_ARROW_X:
+    case MS_OVERLAY_ARROW_X: // (the pen's move along the shape's axes)
         if (fabs(s->r) > 1e-9)
-            set(c, o->rel_x, state.value + dx / s->r);
+            set(c, o->rel_x, state.value + (dx * s->u[0] + dy * s->u[1]) / s->r);
         break;
     case MS_OVERLAY_ARROW_Y:
         if (fabs(s->r) > 1e-9)
-            set(c, o->rel_y, state.value + dy / s->r);
+            set(c, o->rel_y, state.value + (dy * s->u[0] - dx * s->u[1]) / s->r);
         break;
     case MS_OVERLAY_RAY: { // the ray's end on the pen, along the ray
         const double d2 = o->dir[0] * o->dir[0] + o->dir[1] * o->dir[1];
@@ -529,6 +619,14 @@ static void drag_to(const Ctx *c, const MsOverlay *o, const double at[2]) {
     }
     case MS_OVERLAY_DOT:
         break;
+    case MS_OVERLAY_ANGLE: { // turned as much as the pen round the centre
+        const double a0 = atan2(state.pen[1] - s->c[1], state.pen[0] - s->c[0]);
+        const double a1 = atan2(at[1] - s->c[1], at[0] - s->c[0]);
+        double turn = (a1 - a0) * 180.0 / PI;
+        turn -= 360.0 * floor((turn + 180.0) / 360.0); // (the shorter way)
+        set(c, o->size, state.value + turn);
+        break;
+    }
     case MS_OVERLAY_CROSSHAIR:
     case MS_OVERLAY_SUN: {
         const double a[2] = {s->a[0] + dx, s->a[1] + dy}, b[2] = {s->b[0] + dx, s->b[1] + dy};
@@ -569,6 +667,8 @@ static double edited_value(const Ctx *c, const MsOverlay *o) {
         return get(c, o->rel_x, 1.0);
     case MS_OVERLAY_ARROW_Y:
         return get(c, o->rel_y, 1.0);
+    case MS_OVERLAY_ANGLE:
+        return get(c, o->size, 0.0);
     default:
         return 0.0;
     }
@@ -603,14 +703,14 @@ static OfxStatus pen(const MsEffect *e, const void *handle, const char *action,
         state.pen[1] = at[1];
         shape_at(&c, o, &state.start);
         state.value = edited_value(&c, o);
-        ms_param->paramEditBegin(c.params, "Drag");
+        state.params = c.params;
+        if (ms_param->paramEditBegin)
+            ms_param->paramEditBegin(c.params, "Drag");
         return kOfxStatOK;
     }
     drag_to(&c, &e->overlay[state.hover], at);
-    if (up) {
-        ms_param->paramEditEnd(c.params);
-        state.dragging = 0;
-    }
+    if (up || down) // (down: the host lost the last pen up)
+        drag_end();
     redraw(handle);
     return kOfxStatOK;
 }
@@ -623,9 +723,9 @@ OfxStatus ms_overlay_main(const MsEffect *e, const char *action, const void *han
     if (strcmp(action, kOfxActionDescribe) == 0 || strcmp(action, kOfxActionCreateInstance) == 0)
         return kOfxStatOK;
     if (strcmp(action, kOfxActionDestroyInstance) == 0) {
+        drag_end();
         state.effect = NULL;
         state.hover = -1;
-        state.dragging = 0;
         return kOfxStatOK;
     }
     if (strcmp(action, kOfxInteractActionDraw) == 0)
@@ -634,7 +734,8 @@ OfxStatus ms_overlay_main(const MsEffect *e, const char *action, const void *han
         strcmp(action, kOfxInteractActionPenMotion) == 0 ||
         strcmp(action, kOfxInteractActionPenUp) == 0)
         return pen(e, handle, action, in_args);
-    if (strcmp(action, kOfxInteractActionLoseFocus) == 0 && !state.dragging && state.hover >= 0) {
+    if (strcmp(action, kOfxInteractActionLoseFocus) == 0 && (state.dragging || state.hover >= 0)) {
+        drag_end();
         state.hover = -1;
         redraw(handle);
     }
