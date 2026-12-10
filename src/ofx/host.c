@@ -19,9 +19,14 @@ static int loaded_count;
 
 void ms_set_host(OfxHost *host) { ofx_host = host; }
 
-// The host and what it leaves out of what the plugin can use, once per session: hosts tested
-// only at the studio show it in its log.
+// The host and what it leaves out of what the plugin can use, once per process and in the log
+// file only (hosts load and unload plugins many times, a render process too): hosts tested only
+// at the studio show it there.
 static void log_host(void) {
+    static int logged;
+    if (logged)
+        return;
+    logged = 1;
     char *name = "?", *version = "?";
     ms_prop->propGetString(ofx_host->host, kOfxPropName, 0, &name);
     ms_prop->propGetString(ofx_host->host, kOfxPropVersionLabel, 0, &version);
@@ -46,8 +51,8 @@ static void log_host(void) {
     int scales = -1, draft = -1;
     ms_prop->propGetInt(ofx_host->host, kOfxImageEffectPropSupportsMultiResolution, 0, &scales);
     ms_prop->propGetInt(ofx_host->host, kOfxImageEffectPropRenderQualityDraft, 0, &draft);
-    ms_log("host %s %s; without:%s; multi-resolution %d, draft %d", name, version,
-           used ? missing : " nothing", scales, draft);
+    ms_log_file("host %s %s; without:%s; multi-resolution %d, draft %d", name, version,
+                used ? missing : " nothing", scales, draft);
 }
 
 OfxStatus ms_load(void) {

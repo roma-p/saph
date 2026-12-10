@@ -17,3 +17,10 @@ void ms_log(const char *format, ...)
     __attribute__((format(printf, 1, 2)))
 #endif
     ;
+
+// The same in MS_LOG_FILE only, not the terminal: what is there to be looked up, not seen.
+void ms_log_file(const char *format, ...)
+#ifdef __GNUC__
+    __attribute__((format(printf, 1, 2)))
+#endif
+    ;
