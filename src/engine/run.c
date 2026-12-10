@@ -279,8 +279,9 @@ int ms_run(MsRun run, void *user, MsImage *const *inputs, int input_count, MsIma
             used[api] = 1;
             ms_mutex_unlock(&lock);
             *info = times;
-            if (first) // once per API and session: which one the effects really run on
-                ms_log("running on %s", names[api]);
+            // Once per API and session, in the log file: which one the effects really run on.
+            if (first)
+                ms_log_file("running on %s", names[api]);
             return 1;
         }
         if (status == MS_RUN_DECLINE)

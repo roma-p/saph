@@ -523,13 +523,13 @@ static OfxStatus action_entry(const MsEffect *e, const char *action, const void 
     return kOfxStatReplyDefault;
 }
 
-// A call that takes long is logged (SLOW_ACTION ms; renders: see image.c), with its overlay's:
-// what holds a host, from the studio's logs.
+// A call that takes long goes to the log file (SLOW_ACTION ms; renders: see image.c), with its
+// overlay's: what holds a host, from the studio's logs.
 #define SLOW_ACTION 250.0
 static void log_slow(const MsEffect *e, const char *action, double start) {
     const double took = ms_clock() - start;
     if (took > SLOW_ACTION)
-        ms_log("%s: %s took %.0f ms", e->label, action, took);
+        ms_log_file("%s: %s took %.0f ms", e->label, action, took);
 }
 
 static OfxStatus main_entry(const MsEffect *e, const char *action, const void *handle,

@@ -12,9 +12,9 @@
 #include "engine/engine.h"
 #include "ofx/image.h"
 
-// Renders of a session that print where their time goes, their settings and API (see
+// Renders of a session whose time, settings and API go to the log file (see
 // ms_render_with).
-#define REPORTED_RENDERS 5000
+#define REPORTED_RENDERS 100
 
 // data struct wrapping ofx image handle: RGBA, in floats or 16-bit floats (the depths the
 // plugin declares; the host converts others).
@@ -235,15 +235,16 @@ static void log_render(OfxImageEffectHandle effect, OfxPropertySetHandle in_args
             if (e->params[i].type != MS_PARAM_TEXT && e->params[i].type != MS_PARAM_STRING)
                 used += (size_t)snprintf(settings + used, sizeof settings - used, " %s=%g",
                                          e->params[i].name, r->values[i]);
-        ms_log("render %d %s %dx%d on %s: fetch %.1f ms, copy in %.1f, effect %.1f (kernels "
-               "with uploads %.1f, download %.1f), copy out %.1f, release %.1f (inputs: %s; "
-               "output %s, host %s; window %d %d %d %d, image %d %d %d %d; scale %g %g, draft %d, "
-               "interactive %d); settings:%s",
-               number, name, area.x2 - area.x1, area.y2 - area.y1, ms_api_name(info->api),
-               t[1] - t[0], t[2] - t[1], t[3] - t[2], info->kernels_ms, info->download_ms,
-               t[4] - t[3], t[5] - t[4], inputs_line, copied ? "copied" : "in place", dst->depth,
-               window.x1, window.y1, window.x2, window.y2, area.x1, area.y1, area.x2, area.y2,
-               scale[0], scale[1], draft, interactive, settings);
+        ms_log_file(
+            "render %d %s %dx%d on %s: fetch %.1f ms, copy in %.1f, effect %.1f (kernels "
+            "with uploads %.1f, download %.1f), copy out %.1f, release %.1f (inputs: %s; "
+            "output %s, host %s; window %d %d %d %d, image %d %d %d %d; scale %g %g, draft %d, "
+            "interactive %d); settings:%s",
+            number, name, area.x2 - area.x1, area.y2 - area.y1, ms_api_name(info->api), t[1] - t[0],
+            t[2] - t[1], t[3] - t[2], info->kernels_ms, info->download_ms, t[4] - t[3], t[5] - t[4],
+            inputs_line, copied ? "copied" : "in place", dst->depth, window.x1, window.y1,
+            window.x2, window.y2, area.x1, area.y1, area.x2, area.y2, scale[0], scale[1], draft,
+            interactive, settings);
     }
 }
 
