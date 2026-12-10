@@ -286,7 +286,13 @@ int ms_run(MsRun run, void *user, MsImage *const *inputs, int input_count, MsIma
         }
         if (status == MS_RUN_DECLINE)
             continue;
-        if (api != MS_API_CPU && api_broken(status)) {
+        // A GPU memory allocation that fails before the API has ever worked: no device (e.g. a
+        // render node without a GPU), not a full memory.
+        ms_mutex_lock(&lock);
+        const int never_worked = !used[api];
+        ms_mutex_unlock(&lock);
+        const int no_device = status == halide_error_code_device_malloc_failed && never_worked;
+        if (api != MS_API_CPU && (api_broken(status) || no_device)) {
             ms_log("%s not available (Halide error %d), trying the next", names[api], status);
             ms_mutex_lock(&lock);
             failed[api] = 1;
