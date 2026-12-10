@@ -473,6 +473,26 @@ else()
   add_dependencies(MillSaph millsaph_presets)
 endif()
 
+# The icons in the bundle's Contents/Resources, where OFX hosts (Nuke) look for them: the menu's,
+# named after the group (MS_GROUP), and each effect's, named after its identifier (MS_ID), all
+# icons/MillSaph.png.
+set(icon ${CMAKE_SOURCE_DIR}/icons/MillSaph.png)
+set(icon_copies COMMAND ${CMAKE_COMMAND} -E copy ${icon} ${bundle}/Contents/Resources/MillSaph.png)
+file(STRINGS src/effects/list.def effect_lines REGEX "^MS_EFFECT\\(")
+foreach(line ${effect_lines})
+  string(REGEX REPLACE "^MS_EFFECT\\(([A-Za-z0-9]+),.*" "\\1" effect "${line}")
+  list(APPEND icon_copies COMMAND ${CMAKE_COMMAND} -E copy ${icon}
+       ${bundle}/Contents/Resources/com.xiaoluo.millsaph.${effect}.png)
+endforeach()
+add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/icons.stamp
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${bundle}/Contents/Resources
+  ${icon_copies}
+  COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_BINARY_DIR}/icons.stamp
+  DEPENDS ${icon} src/effects/list.def
+  COMMENT "Icons")
+add_custom_target(millsaph_icons ALL DEPENDS ${CMAKE_BINARY_DIR}/icons.stamp)
+add_dependencies(MillSaph millsaph_icons)
+
 # build/<mac|lin>/bin/test_host: a minimal OFX host running the plugin outside a DCC (tools/test_host.c;
 # tools/measure/ms_render.py, bitexact.sh). (dlopen: not on Windows.)
 if(NOT WIN32)
