@@ -2,7 +2,7 @@
 
 name = "millsaph"
 
-version = "0.1.1"
+version = "0.1.2"
 
 description = """
 MillSaph: OpenFX image effects written in Halide, on the CPU and the GPU (CUDA).
